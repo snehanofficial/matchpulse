@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     # Trail length (frames) drawn on annotated video
     TRAIL_LENGTH: int = 30
 
+    # ── Pitch mapping settings (Phase 2) ──────────────────────────────────────
+    PITCH_LENGTH_METERS: float = 105.0
+    PITCH_WIDTH_METERS: float = 68.0
+    PITCH_MODEL_PATH: Path = _DATA_ROOT / "models" / "football-pitch-detection.pt"
+
     # ── Football-specific model download URLs (Roboflow) ──────────────────────
     PLAYER_MODEL_URL: str = (
         "https://github.com/roboflow/sports/releases/download/0.0.0/"
@@ -58,6 +63,10 @@ class Settings(BaseSettings):
         "https://github.com/roboflow/sports/releases/download/0.0.0/"
         "football-ball-detection.pt"
     )
+    PITCH_MODEL_URL: str = (
+        "https://drive.google.com/uc?id=1Ma5Kt86tgpdjCTKfum79YMgNnSjcoOyf"
+    )
+
 
     model_config = SettingsConfigDict(
         env_file=".env",

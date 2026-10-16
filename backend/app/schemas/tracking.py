@@ -27,6 +27,35 @@ class TeamLabel(str, Enum):
     unknown = "unknown"
 
 
+# ── Pitch mapping status ───────────────────────────────────────────────────────
+
+class MappingStatus(str, Enum):
+    mapped = "mapped"
+    unmapped = "unmapped"
+    out_of_bounds = "out_of_bounds"
+    invalid_calibration = "invalid_calibration"
+
+
+class CalibrationPoint(BaseModel):
+    """A correspondence point between pixel space and real-world pitch meters."""
+    pixel_x: float
+    pixel_y: float
+    pitch_x: float = Field(description="X coordinate on pitch in meters [0..105]")
+    pitch_y: float = Field(description="Y coordinate on pitch in meters [0..68]")
+    name: Optional[str] = None
+
+
+class PitchCalibration(BaseModel):
+    """Complete pitch calibration state and diagnostics."""
+    points: list[CalibrationPoint] = Field(default_factory=list)
+    reprojection_error_meters: Optional[float] = None
+    homography_matrix: Optional[list[list[float]]] = None
+    is_valid: bool = False
+    error_message: Optional[str] = None
+    pitch_length_meters: float = 105.0
+    pitch_width_meters: float = 68.0
+
+
 # ── Per-frame detection ───────────────────────────────────────────────────────
 
 class BoundingBox(BaseModel):
@@ -69,9 +98,24 @@ class TrackObservation(BaseModel):
     team: TeamLabel = TeamLabel.unknown
     bbox: BoundingBox
     confidence: float = Field(ge=0.0, le=1.0)
-    # Pixel footpoint (bottom-centre of bbox) for proximity calculations
+    # Pixel footpoint (bottom-centre of bbox for players, center for ball)
     footpoint_x: float
     footpoint_y: float
+
+    # ── Phase 2: Tactical & Normalized Coordinates ───────────────────────────
+    # Pixel anchor coordinates used for ground-plane projection
+    anchor_x: Optional[float] = None
+    anchor_y: Optional[float] = None
+    # Real-world pitch coordinates in meters (origin = top-left corner, length=105m, width=68m)
+    pitch_x: Optional[float] = Field(default=None, description="Pitch X coordinate in meters [0..105]")
+    pitch_y: Optional[float] = Field(default=None, description="Pitch Y coordinate in meters [0..68]")
+    # Normalized coordinates [0.0..1.0] across pitch length and width
+    x_normalized: Optional[float] = Field(default=None, description="Normalized pitch X [0.0..1.0]")
+    y_normalized: Optional[float] = Field(default=None, description="Normalized pitch Y [0.0..1.0]")
+    # Mapping status
+    mapping_status: MappingStatus = MappingStatus.unmapped
+    mapping_confidence: Optional[float] = None
+
 
 
 # ── Video metadata ────────────────────────────────────────────────────────────
@@ -131,6 +175,13 @@ class TrackingSummary(BaseModel):
     team_b_player_count: int
     unknown_team_count: int
     processing_fps: Optional[float] = None
+
+    # Phase 2: Calibration & Mapping Summary
+    calibration_status: Optional[str] = None
+    reprojection_error: Optional[float] = None
+    mapped_observations_count: Optional[int] = None
+    mapping_coverage: Optional[float] = None
+
 
 
 class JobResultResponse(BaseModel):

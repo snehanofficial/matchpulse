@@ -65,9 +65,15 @@ def _resolve_output_path(job_id: str, filename: str) -> Path:
 
 # ── Background processing ─────────────────────────────────────────────────────
 
-def _run_job_background(job_id: str, upload_path: Path) -> None:
+def _run_job_background(
+    job_id: str,
+    upload_path: Path,
+    calibration_path: Optional[Path] = None,
+) -> None:
     """Called in a background thread via FastAPI BackgroundTasks."""
+    import cv2
     from app.schemas.tracking import JobStatus
+    from app.services.pitch_mapper import draw_pitch_diagram
 
     record = job_registry.get_job(job_id)
     if record is None:
@@ -91,7 +97,18 @@ def _run_job_background(job_id: str, upload_path: Path) -> None:
             observations_path=observations_file,
             job=record,
             progress_cb=_cb,
+            calibration=calibration_path,
         )
+
+        # Generate diagnostic 2D pitch diagram if observations are available
+        if observations_file.exists():
+            try:
+                obs_data = json.loads(observations_file.read_text())
+                diagram = draw_pitch_diagram(obs_data)
+                cv2.imwrite(str(output_dir / "pitch_diagram.png"), diagram)
+            except Exception as e:
+                logger.warning("Could not generate pitch diagram for job %s: %s", job_id, e)
+
         job_registry.update_job(
             job_id,
             status=JobStatus.completed,
@@ -117,10 +134,12 @@ def _run_job_background(job_id: str, upload_path: Path) -> None:
 async def create_job(
     file: UploadFile,
     background_tasks: BackgroundTasks,
+    calibration_file: Optional[UploadFile] = None,
 ) -> JobCreateResponse:
     """
-    Accept a video upload, validate it, persist it, and start processing.
+    Accept a video upload, optional calibration JSON, validate, persist, and start processing.
     """
+
     settings.ensure_dirs()
 
     if file.filename is None:
@@ -165,10 +184,22 @@ async def create_job(
     record = job_registry.create_job()
     job_registry.update_job(record.job_id, upload_path=str(upload_path))
 
+    cal_path: Optional[Path] = None
+    if calibration_file is not None and calibration_file.filename:
+        try:
+            cal_bytes = await calibration_file.read()
+            json.loads(cal_bytes.decode("utf-8"))
+            cal_path = settings.UPLOAD_DIR / f"{record.job_id}_calibration.json"
+            cal_path.write_bytes(cal_bytes)
+        except Exception as e:
+            upload_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=422, detail=f"Invalid calibration JSON file: {e}")
+
     # Start background thread (not async — this is CPU/GPU intensive blocking work)
-    background_tasks.add_task(_run_job_background, record.job_id, upload_path)
+    background_tasks.add_task(_run_job_background, record.job_id, upload_path, cal_path)
 
     return JobCreateResponse(job_id=record.job_id, status=JobStatus.queued)
+
 
 
 @router.get("/{job_id}", response_model=JobStatusResponse)
@@ -297,3 +328,27 @@ async def get_observations(job_id: str):
         media_type="application/json",
         filename="observations.json",
     )
+
+
+@router.get("/{job_id}/pitch-diagram")
+async def get_pitch_diagram(job_id: str):
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.status != JobStatus.completed:
+        raise HTTPException(status_code=409, detail="Job not completed.")
+
+    diagram_path = settings.OUTPUT_DIR / job_id / "pitch_diagram.png"
+    if not diagram_path.exists():
+        raise HTTPException(status_code=404, detail="Pitch diagram not available.")
+
+    base = settings.OUTPUT_DIR.resolve()
+    if not str(diagram_path.resolve()).startswith(str(base)):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    return FileResponse(
+        path=str(diagram_path),
+        media_type="image/png",
+        filename="pitch_diagram.png",
+    )
+

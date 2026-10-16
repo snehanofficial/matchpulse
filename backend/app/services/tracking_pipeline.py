@@ -29,12 +29,17 @@ from app.schemas.tracking import (
     BoundingBox,
     JobRecord,
     JobStatus,
+    MappingStatus,
     ObjectClass,
+    PitchCalibration,
     TeamLabel,
     TrackObservation,
     TrackingSummary,
     VideoMetadata,
 )
+from app.services.pitch_detector import PitchDetector
+from app.services.pitch_mapper import PitchMapper, compute_anchor
+
 from app.services.detector import (
     BALL_CLASS_ID,
     GOALKEEPER_CLASS_ID,
@@ -153,13 +158,15 @@ def run_pipeline(
     job: JobRecord,
     progress_cb: Optional[ProgressCallback] = None,
     max_frames: Optional[int] = None,
+    pitch_mapper: Optional[PitchMapper] = None,
+    calibration: Optional[Union[PitchCalibration, Path, dict, str]] = None,
+    enable_auto_pitch: bool = True,
 ) -> TrackingSummary:
     """
-    Full Phase-1 pipeline. Blocking; run in a thread pool.
+    Full Phase 1 & 2 pipeline. Blocking; run in a thread pool.
 
     Mutates `job.status` as it progresses.
     Raises on fatal errors — caller sets job.status = failed.
-
     """
     import supervision as sv  # imported here so tests can mock at module level
 
@@ -187,6 +194,28 @@ def run_pipeline(
     )
     tracker = PlayerTracker(fps=metadata.fps)
 
+    # ── Pitch calibration setup ───────────────────────────────────────────────
+    active_mapper: Optional[PitchMapper] = None
+    if calibration is not None:
+        try:
+            if isinstance(calibration, (str, Path)):
+                active_mapper = PitchMapper.load_json(calibration)
+            elif isinstance(calibration, PitchCalibration):
+                active_mapper = PitchMapper.from_correspondences(calibration.points)
+            elif isinstance(calibration, dict):
+                active_mapper = PitchMapper.from_correspondences(calibration.get("points", []))
+        except Exception as e:
+            logger.warning("Failed to initialize pitch mapper from calibration: %s", e)
+    elif pitch_mapper is not None:
+        active_mapper = pitch_mapper
+
+    pitch_detector: Optional[PitchDetector] = None
+    if active_mapper is None and enable_auto_pitch and settings.PITCH_MODEL_PATH.exists():
+        try:
+            pitch_detector = PitchDetector(settings.PITCH_MODEL_PATH)
+        except Exception as e:
+            logger.warning("PitchDetector could not be initialized: %s", e)
+
     # ── Team classifier warm-up (first ~2 s) ──────────────────────────────────
     _progress(5, "team_warmup")
     WARMUP_SECONDS = 2.0
@@ -209,6 +238,13 @@ def run_pipeline(
             if crop.size > 0:
                 warmup_crops.append(crop)
 
+        # Attempt pitch calibration during warmup if not yet calibrated
+        if active_mapper is None and pitch_detector is not None:
+            cal_mapper = pitch_detector.calibrate_frame(frame)
+            if cal_mapper.is_valid:
+                active_mapper = cal_mapper
+                logger.info("Pitch calibration established during warmup (error=%.2fm)", active_mapper.reprojection_error or 0.0)
+
     team_clf = TeamClassifier(min_crops=settings.TEAM_MIN_CROPS)
     team_clf_fitted = team_clf.fit(warmup_crops)
     if not team_clf_fitted:
@@ -223,6 +259,7 @@ def run_pipeline(
     trails: Dict[int, deque] = defaultdict(lambda: deque(maxlen=settings.TRAIL_LENGTH))
     team_map: Dict[int, TeamLabel] = {}      # track_id -> last-known team
     team_assignments: Dict[int, TeamLabel] = {}
+
 
     frame_writer: Optional[cv2.VideoWriter] = None
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
@@ -291,6 +328,12 @@ def run_pipeline(
                 cy = (y1 + y2) // 2
                 trails[tid].append((cx, cy))
 
+        # Dynamic calibration update (every 50 frames or if uncalibrated)
+        if pitch_detector is not None and (active_mapper is None or frames_processed % 50 == 1):
+            dyn_mapper = pitch_detector.calibrate_frame(frame)
+            if dyn_mapper.is_valid:
+                active_mapper = dyn_mapper
+
         # --- Observations ──────────────────────────────────────────────────
         # Players
         if len(tracked) > 0 and tracked.tracker_id is not None:
@@ -302,6 +345,14 @@ def run_pipeline(
                 team = team_assignments.get(tid, TeamLabel.unknown)
                 obj_cls = _CLASS_ID_TO_OBJECT_CLASS.get(cls_id, ObjectClass.player)
 
+                bbox_obj = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
+                anchor_x, anchor_y = compute_anchor(bbox_obj, obj_cls)
+
+                if active_mapper and active_mapper.is_valid:
+                    px_m, py_m, x_norm, y_norm, m_status = active_mapper.pixel_to_pitch(anchor_x, anchor_y)
+                else:
+                    px_m, py_m, x_norm, y_norm, m_status = None, None, None, None, MappingStatus.unmapped
+
                 observations.append({
                     "frame_index": frame_idx,
                     "timestamp_seconds": round(ts, 4),
@@ -312,6 +363,14 @@ def run_pipeline(
                     "confidence": round(conf, 4),
                     "footpoint_x": (x1 + x2) / 2,
                     "footpoint_y": y2,
+                    "anchor_x": round(anchor_x, 2),
+                    "anchor_y": round(anchor_y, 2),
+                    "pitch_x": round(px_m, 2) if px_m is not None else None,
+                    "pitch_y": round(py_m, 2) if py_m is not None else None,
+                    "x_normalized": round(x_norm, 4) if x_norm is not None else None,
+                    "y_normalized": round(y_norm, 4) if y_norm is not None else None,
+                    "mapping_status": m_status.value,
+                    "mapping_confidence": round(conf, 4) if m_status == MappingStatus.mapped else None,
                 })
 
         # Ball (no track_id)
@@ -320,6 +379,14 @@ def run_pipeline(
             for i in range(len(result.ball)):
                 conf = float(result.ball.confidence[i]) if result.ball.confidence is not None else 0.0
                 x1, y1, x2, y2 = result.ball.xyxy[i].astype(float)
+                bbox_obj = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
+                anchor_x, anchor_y = compute_anchor(bbox_obj, ObjectClass.ball)
+
+                if active_mapper and active_mapper.is_valid:
+                    px_m, py_m, x_norm, y_norm, m_status = active_mapper.pixel_to_pitch(anchor_x, anchor_y)
+                else:
+                    px_m, py_m, x_norm, y_norm, m_status = None, None, None, None, MappingStatus.unmapped
+
                 observations.append({
                     "frame_index": frame_idx,
                     "timestamp_seconds": round(ts, 4),
@@ -330,6 +397,14 @@ def run_pipeline(
                     "confidence": round(conf, 4),
                     "footpoint_x": (x1 + x2) / 2,
                     "footpoint_y": (y1 + y2) / 2,
+                    "anchor_x": round(anchor_x, 2),
+                    "anchor_y": round(anchor_y, 2),
+                    "pitch_x": round(px_m, 2) if px_m is not None else None,
+                    "pitch_y": round(py_m, 2) if py_m is not None else None,
+                    "x_normalized": round(x_norm, 4) if x_norm is not None else None,
+                    "y_normalized": round(y_norm, 4) if y_norm is not None else None,
+                    "mapping_status": m_status.value,
+                    "mapping_confidence": round(conf, 4) if m_status == MappingStatus.mapped else None,
                 })
 
         # --- Annotate and write frame ───────────────────────────────────────
@@ -356,6 +431,12 @@ def run_pipeline(
     elapsed = time.time() - start_time
     processing_fps = frames_processed / elapsed if elapsed > 0 else None
 
+    # Mapping diagnostics
+    mapped_count = sum(1 for o in observations if o.get("mapping_status") == MappingStatus.mapped.value)
+    coverage = round(mapped_count / max(len(observations), 1), 4) if observations else None
+    cal_status = "calibrated" if (active_mapper and active_mapper.is_valid) else "uncalibrated"
+    reproj_err = round(active_mapper.reprojection_error, 2) if (active_mapper and active_mapper.reprojection_error is not None) else None
+
     summary = TrackingSummary(
         frames_processed=frames_processed,
         duration_seconds=metadata.duration_seconds,
@@ -366,13 +447,19 @@ def run_pipeline(
         team_b_player_count=team_counts[TeamLabel.team_b],
         unknown_team_count=team_counts[TeamLabel.unknown],
         processing_fps=round(processing_fps, 2) if processing_fps else None,
+        calibration_status=cal_status,
+        reprojection_error=reproj_err,
+        mapped_observations_count=mapped_count,
+        mapping_coverage=coverage,
     )
 
     _progress(100, "completed")
     logger.info(
         "Pipeline complete: %d frames in %.1fs (%.1f fps proc). "
-        "Ball detected in %d frames. Tracks: %d.",
+        "Ball detected in %d frames. Tracks: %d. Mapped: %d/%d (%.1f%%).",
         frames_processed, elapsed, processing_fps or 0,
-        ball_detected_frames, len(player_track_ids),
+        mapped_count, len(observations), (coverage or 0.0) * 100.0,
     )
     return summary
+
+
