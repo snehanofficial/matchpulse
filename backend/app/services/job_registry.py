@@ -24,7 +24,24 @@ def create_job() -> JobRecord:
 
 def get_job(job_id: str) -> Optional[JobRecord]:
     with _lock:
-        return _registry.get(job_id)
+        if job_id in _registry:
+            return _registry[job_id]
+
+        from app.core.config import settings
+        out_dir = settings.OUTPUT_DIR / job_id
+        if out_dir.is_dir() and (out_dir / "observations.json").exists():
+            record = JobRecord(
+                job_id=job_id,
+                status=JobStatus.completed,
+                progress=100,
+                stage="completed",
+                output_video_path=str(out_dir / "annotated.mp4") if (out_dir / "annotated.mp4").exists() else None,
+                observations_path=str(out_dir / "observations.json"),
+            )
+            _registry[job_id] = record
+            return record
+
+        return None
 
 
 def update_job(job_id: str, **kwargs) -> None:
