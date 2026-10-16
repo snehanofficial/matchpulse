@@ -312,3 +312,61 @@ export interface EventDetectionSummary {
   events?: AttackTransitionEvent[]
   notes?: string
 }
+
+// ── Phase 5: Replay Generation & Export ──────────────────────────────────────
+
+export type ReplayStatus = 'queued' | 'processing' | 'completed' | 'failed'
+export type RadarStatus = 'rendered' | 'disabled' | 'unavailable'
+
+export interface ReplayGenerateRequest {
+  event_ids: string[]
+  pre_roll_seconds?: number
+  post_roll_seconds?: number
+  include_radar?: boolean
+}
+
+export interface ReplayMetadata {
+  replay_id: string
+  job_id: string
+  event_id: string
+  event_type: EventType
+  team: string
+  team_name: string
+  confidence_score: number
+  confidence_level: ConfidenceLevel
+  event_start_seconds: number
+  event_peak_seconds: number
+  event_end_seconds: number
+  requested_start_seconds: number
+  requested_end_seconds: number
+  actual_start_seconds: number
+  actual_end_seconds: number
+  pre_roll_seconds: number
+  post_roll_seconds: number
+  source_duration_seconds: number
+  clip_duration_seconds: number
+  video_width?: number | null
+  video_height?: number | null
+  fps?: number | null
+  file_size_bytes: number
+  has_radar_overlay: boolean
+  radar_status: RadarStatus
+  radar_notes?: string | null
+  status: ReplayStatus
+  error_message?: string | null
+  video_url: string
+  download_url: string
+  created_at: string
+}
+
+export interface ReplayListResponse {
+  job_id: string
+  total_replays: number
+  replays: ReplayMetadata[]
+}
+
+export interface ReplayDeleteResponse {
+  status: string
+  replay_id: string
+}
+

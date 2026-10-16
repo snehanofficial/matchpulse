@@ -12,12 +12,16 @@ import {
   X,
   RefreshCw,
   SlidersHorizontal,
+  Film,
+  CheckSquare,
+  Square,
 } from 'lucide-react'
 import type {
   AttackTransitionEvent,
   ConfidenceLevel,
   EventDetectionSummary,
   EventType,
+  ReplayMetadata,
 } from '../../types'
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card'
 import { Badge } from '../../components/ui/Badge'
@@ -27,6 +31,7 @@ import { LoadingState } from '../../components/ui/LoadingState'
 import { ErrorState } from '../../components/ui/ErrorState'
 import { api } from '../../lib/api-client'
 import { formatNumber, formatPercentage } from '../../lib/formatters'
+import { ReplaysGallery } from './ReplaysGallery'
 
 interface AttackTransitionsSectionProps {
   jobId: string
@@ -44,6 +49,15 @@ export function AttackTransitionsSection({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  // Replay State
+  const [replays, setReplays] = useState<ReplayMetadata[]>([])
+  const [selectedEventIds, setSelectedEventIds] = useState<Set<string>>(new Set())
+  const [preRollSeconds, setPreRollSeconds] = useState(3.0)
+  const [postRollSeconds, setPostRollSeconds] = useState(4.0)
+  const [includeRadar, setIncludeRadar] = useState(true)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState<string | null>(null)
+
   // Filters & Sorting
   const [typeFilter, setTypeFilter] = useState<string>('all')
   const [teamFilter, setTeamFilter] = useState<string>('all')
@@ -52,6 +66,88 @@ export function AttackTransitionsSection({
 
   // Selected event for detail drawer
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
+
+  const fetchReplays = async () => {
+    try {
+      const res = await api.getReplays(jobId)
+      setReplays(res.replays)
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    fetchReplays()
+  }, [jobId])
+
+  // Poll replays if any in queued or processing
+  useEffect(() => {
+    const hasActive = replays.some(
+      (r) => r.status === 'queued' || r.status === 'processing'
+    )
+    if (!hasActive) return
+    const timer = setInterval(() => {
+      fetchReplays()
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [replays, jobId])
+
+  const toggleSelectEvent = (eventId: string) => {
+    setSelectedEventIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(eventId)) next.delete(eventId)
+      else next.add(eventId)
+      return next
+    })
+  }
+
+  const selectAllFiltered = () => {
+    setSelectedEventIds(new Set(filteredEvents.map((e) => e.event_id)))
+  }
+
+  const clearSelection = () => {
+    setSelectedEventIds(new Set())
+  }
+
+  const handleGenerate = async (eventIdsToGenerate?: string[]) => {
+    const ids = eventIdsToGenerate || Array.from(selectedEventIds)
+    if (ids.length === 0) return
+    setIsGenerating(true)
+    setGenerationError(null)
+    try {
+      await api.generateReplays(jobId, {
+        event_ids: ids,
+        pre_roll_seconds: preRollSeconds,
+        post_roll_seconds: postRollSeconds,
+        include_radar: includeRadar,
+      })
+      await fetchReplays()
+      setSelectedEventIds((prev) => {
+        const next = new Set(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+    } catch (err) {
+      setGenerationError(err instanceof Error ? err.message : 'Failed to generate replays')
+    } finally {
+      setIsGenerating(false)
+    }
+  }
+
+  const handleDeleteReplay = async (replayId: string) => {
+    await api.deleteReplay(jobId, replayId)
+    await fetchReplays()
+  }
+
+  const handleRetryReplay = async (eventId: string, withRadar: boolean) => {
+    await api.generateReplays(jobId, {
+      event_ids: [eventId],
+      pre_roll_seconds: preRollSeconds,
+      post_roll_seconds: postRollSeconds,
+      include_radar: withRadar,
+    })
+    await fetchReplays()
+  }
 
   const fetchEvents = async () => {
     setLoading(true)
@@ -360,6 +456,100 @@ export function AttackTransitionsSection({
             </div>
           </div>
 
+          {/* Replay Batch Generation Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white rounded-lg border border-[var(--mp-border-color-default)] shadow-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={selectedEventIds.size === filteredEvents.length && filteredEvents.length > 0 ? clearSelection : selectAllFiltered}
+                  className="text-xs h-7 px-2"
+                >
+                  {selectedEventIds.size === filteredEvents.length && filteredEvents.length > 0 ? (
+                    <>
+                      <CheckSquare className="w-3.5 h-3.5 mr-1 text-[var(--mp-color-brand-primary)]" />
+                      Deselect All
+                    </>
+                  ) : (
+                    <>
+                      <Square className="w-3.5 h-3.5 mr-1" />
+                      Select All ({filteredEvents.length})
+                    </>
+                  )}
+                </Button>
+                {selectedEventIds.size > 0 && (
+                  <span className="text-xs font-semibold text-[var(--mp-color-brand-primary)]">
+                    {selectedEventIds.size} selected
+                  </span>
+                )}
+              </div>
+
+              <div className="h-4 w-px bg-[var(--mp-border-color-default)] hidden sm:block" />
+
+              {/* Pre-roll & Post-roll Inputs */}
+              <div className="flex items-center gap-2 text-xs text-[var(--mp-color-neutral-gray600)]">
+                <label className="flex items-center gap-1">
+                  <span>Pre-roll:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="15"
+                    step="0.5"
+                    value={preRollSeconds}
+                    onChange={(e) => setPreRollSeconds(Math.max(0, parseFloat(e.target.value) || 0))}
+                    className="w-14 px-1.5 py-0.5 border border-[var(--mp-border-color-default)] rounded text-right font-mono text-xs focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                  />
+                  <span>s</span>
+                </label>
+                <label className="flex items-center gap-1 ml-1">
+                  <span>Post-roll:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="15"
+                    step="0.5"
+                    value={postRollSeconds}
+                    onChange={(e) => setPostRollSeconds(Math.max(0, parseFloat(e.target.value) || 0))}
+                    className="w-14 px-1.5 py-0.5 border border-[var(--mp-border-color-default)] rounded text-right font-mono text-xs focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                  />
+                  <span>s</span>
+                </label>
+              </div>
+
+              {/* Tactical Radar Toggle */}
+              <label className="flex items-center gap-1.5 text-xs text-[var(--mp-color-neutral-gray700)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeRadar}
+                  onChange={(e) => setIncludeRadar(e.target.checked)}
+                  className="rounded border-[var(--mp-border-color-default)] text-[var(--mp-color-brand-primary)] focus:ring-[var(--mp-color-brand-primary)]"
+                />
+                <span className="font-medium">Tactical Radar Overlay</span>
+              </label>
+            </div>
+
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={selectedEventIds.size === 0 || isGenerating}
+              onClick={() => handleGenerate()}
+              leftIcon={<Film className="w-3.5 h-3.5" />}
+              className="text-xs h-8"
+            >
+              {isGenerating
+                ? 'Exporting Replays...'
+                : `Export Replays (${selectedEventIds.size})`}
+            </Button>
+          </div>
+
+          {generationError && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-md text-xs text-red-700 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+              <span>{generationError}</span>
+            </div>
+          )}
+
           {/* Events List or Empty State */}
           {filteredEvents.length === 0 ? (
             <div className="py-12">
@@ -379,6 +569,7 @@ export function AttackTransitionsSection({
               <div className="lg:col-span-2 space-y-3">
                 {filteredEvents.map((ev) => {
                   const isSelected = ev.event_id === selectedEventId
+                  const isChecked = selectedEventIds.has(ev.event_id)
                   return (
                     <div
                       key={ev.event_id}
@@ -390,43 +581,56 @@ export function AttackTransitionsSection({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-semibold text-[var(--mp-color-neutral-gray500)]">
-                              {ev.event_id}
-                            </span>
-                            <Badge variant={getTypeBadgeVariant(ev.event_type)}>
-                              {getTypeLabel(ev.event_type)}
-                            </Badge>
-                            <Badge
-                              variant={
-                                ev.team === 'team_a'
-                                  ? 'info'
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              e.stopPropagation()
+                              toggleSelectEvent(ev.event_id)
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`Select event ${ev.event_id}`}
+                            className="mt-1 rounded border-[var(--mp-border-color-default)] text-[var(--mp-color-brand-primary)] focus:ring-[var(--mp-color-brand-primary)] cursor-pointer"
+                          />
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-semibold text-[var(--mp-color-neutral-gray500)]">
+                                {ev.event_id}
+                              </span>
+                              <Badge variant={getTypeBadgeVariant(ev.event_type)}>
+                                {getTypeLabel(ev.event_type)}
+                              </Badge>
+                              <Badge
+                                variant={
+                                  ev.team === 'team_a'
+                                    ? 'info'
+                                    : ev.team === 'team_b'
+                                    ? 'error'
+                                    : 'neutral'
+                                }
+                              >
+                                {ev.team === 'team_a'
+                                  ? 'Team A'
                                   : ev.team === 'team_b'
-                                  ? 'error'
-                                  : 'neutral'
-                              }
-                            >
-                              {ev.team === 'team_a'
-                                ? 'Team A'
-                                : ev.team === 'team_b'
-                                ? 'Team B'
-                                : 'Unknown Team'}
-                            </Badge>
-                          </div>
+                                  ? 'Team B'
+                                  : 'Unknown Team'}
+                              </Badge>
+                            </div>
 
-                          <div className="text-xs text-[var(--mp-color-neutral-gray600)] flex items-center gap-4 mt-2">
-                            <span className="flex items-center gap-1 font-mono">
-                              <Clock className="w-3.5 h-3.5 text-[var(--mp-color-neutral-gray400)]" />
-                              {formatNumber(getStartSec(ev), 1)}s – {formatNumber(getEndSec(ev), 1)}s ({formatNumber(ev.duration_seconds, 1)}s)
-                            </span>
+                            <div className="text-xs text-[var(--mp-color-neutral-gray600)] flex items-center gap-4 mt-2">
+                              <span className="flex items-center gap-1 font-mono">
+                                <Clock className="w-3.5 h-3.5 text-[var(--mp-color-neutral-gray400)]" />
+                                {formatNumber(getStartSec(ev), 1)}s – {formatNumber(getEndSec(ev), 1)}s ({formatNumber(ev.duration_seconds, 1)}s)
+                              </span>
 
-                            {ev.forward_progression_meters !== null &&
-                              ev.forward_progression_meters !== undefined && (
-                                <span className="font-semibold text-emerald-700">
-                                  +{formatNumber(ev.forward_progression_meters, 1)}m progression
-                                </span>
-                              )}
+                              {ev.forward_progression_meters !== null &&
+                                ev.forward_progression_meters !== undefined && (
+                                  <span className="font-semibold text-emerald-700">
+                                    +{formatNumber(ev.forward_progression_meters, 1)}m progression
+                                  </span>
+                                )}
+                            </div>
                           </div>
                         </div>
 
@@ -435,6 +639,19 @@ export function AttackTransitionsSection({
                             <Badge variant={getConfidenceBadgeVariant(ev.confidence_level)}>
                               {ev.confidence_level.toUpperCase()} ({Math.round(ev.confidence_score * 100)}%)
                             </Badge>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-6 px-1.5 text-[11px]"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleGenerate([ev.event_id])
+                              }}
+                              title="Export Replay Clip"
+                            >
+                              <Film className="w-3 h-3 mr-1" />
+                              Replay
+                            </Button>
                             <ChevronRight
                               className={`w-4 h-4 transition-transform ${
                                 isSelected ? 'text-[var(--mp-color-brand-primary)] rotate-90' : 'text-[var(--mp-color-neutral-gray400)]'
@@ -510,6 +727,26 @@ export function AttackTransitionsSection({
                           Mapping: {selectedEvent.mapping_quality}
                         </div>
                       </div>
+                    </div>
+
+                    {/* Replay Generation Action in Drawer */}
+                    <div className="bg-white p-3 rounded border border-[var(--mp-border-color-default)] space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[var(--mp-color-neutral-gray800)]">Replay Export</span>
+                        <span className="text-[10px] text-[var(--mp-color-neutral-gray500)]">
+                          {preRollSeconds}s pre / {postRollSeconds}s post
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        className="w-full text-xs h-8"
+                        disabled={isGenerating}
+                        leftIcon={<Film className="w-3.5 h-3.5" />}
+                        onClick={() => handleGenerate([selectedEvent.event_id])}
+                      >
+                        {isGenerating ? 'Exporting...' : 'Generate Replay for this Event'}
+                      </Button>
                     </div>
 
                     {/* Progression Info */}
@@ -619,6 +856,14 @@ export function AttackTransitionsSection({
           )}
         </CardContent>
       </Card>
+
+      {/* Replays Gallery Section */}
+      <ReplaysGallery
+        jobId={jobId}
+        replays={replays}
+        onDeleteReplay={handleDeleteReplay}
+        onRetryReplay={handleRetryReplay}
+      />
     </div>
   )
 }

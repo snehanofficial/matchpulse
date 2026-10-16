@@ -7,6 +7,10 @@ import type {
   JobResultResponse,
   JobStatusResponse,
   MatchContextConfig,
+  ReplayDeleteResponse,
+  ReplayGenerateRequest,
+  ReplayListResponse,
+  ReplayMetadata,
   SpatialAnalyticsResult,
   TrackObservation,
 } from '../types'
@@ -173,4 +177,65 @@ export const api = {
   getEventsUrl(jobId: string): string {
     return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/events`
   },
+
+  async generateReplays(jobId: string, req: ReplayGenerateRequest): Promise<ReplayListResponse> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    })
+    return handleResponse<ReplayListResponse>(res)
+  },
+
+  async getReplays(
+    jobId: string,
+    params?: {
+      status?: string
+      event_id?: string
+      limit?: number
+      offset?: number
+    }
+  ): Promise<ReplayListResponse> {
+    const searchParams = new URLSearchParams()
+    if (params?.status && params.status !== 'all') {
+      searchParams.set('status', params.status)
+    }
+    if (params?.event_id) {
+      searchParams.set('event_id', params.event_id)
+    }
+    if (params?.limit !== undefined) {
+      searchParams.set('limit', String(params.limit))
+    }
+    if (params?.offset !== undefined) {
+      searchParams.set('offset', String(params.offset))
+    }
+    const qs = searchParams.toString()
+    const url = `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays${qs ? `?${qs}` : ''}`
+    const res = await fetch(url)
+    return handleResponse<ReplayListResponse>(res)
+  },
+
+  async getReplayDetail(jobId: string, replayId: string): Promise<ReplayMetadata> {
+    const res = await fetch(
+      `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays/${encodeURIComponent(replayId)}`
+    )
+    return handleResponse<ReplayMetadata>(res)
+  },
+
+  getReplayVideoUrl(jobId: string, replayId: string): string {
+    return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays/${encodeURIComponent(replayId)}/video`
+  },
+
+  getReplayDownloadUrl(jobId: string, replayId: string): string {
+    return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays/${encodeURIComponent(replayId)}/download`
+  },
+
+  async deleteReplay(jobId: string, replayId: string): Promise<ReplayDeleteResponse> {
+    const res = await fetch(
+      `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/replays/${encodeURIComponent(replayId)}`,
+      { method: 'DELETE' }
+    )
+    return handleResponse<ReplayDeleteResponse>(res)
+  },
 }
+

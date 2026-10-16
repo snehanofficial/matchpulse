@@ -26,6 +26,13 @@ from app.schemas.events import (
     EventDetectionConfig,
     EventDetectionSummary,
 )
+from app.schemas.replays import (
+    ReplayDeleteResponse,
+    ReplayGenerateRequest,
+    ReplayListResponse,
+    ReplayMetadata,
+    ReplayStatus,
+)
 from app.schemas.spatial import MatchContextConfig, SpatialAnalyticsResult
 from app.schemas.tracking import (
     JobCreateResponse,
@@ -39,6 +46,7 @@ from app.services.control_estimator import ControlEstimator
 from app.services.event_aggregator import EventAggregator
 from app.services.spatial_analytics import SpatialAnalyticsEngine
 from app.services.tracking_pipeline import run_pipeline
+from app.services.replay_service import ReplayService, _sanitize_id
 from app.services.transition_detector import TransitionDetector
 from app.services.video_io import VideoValidationError, validate_and_get_metadata
 
@@ -693,5 +701,223 @@ async def get_control_estimates_endpoint(job_id: str) -> List[ControlEstimate]:
         raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
 
     return _get_or_compute_control(job_id, record)
+
+
+# ── Replay Generation & Export Endpoints (Phase 5) ────────────────────────────
+
+def _process_replays_background(job_id: str, replay_ids: List[str]) -> None:
+    """Execute replay video extraction in background thread."""
+    service = ReplayService()
+    for rid in replay_ids:
+        try:
+            service.extract_clip(job_id, rid)
+        except Exception as exc:
+            logger.exception("Background replay extraction failed for %s / %s: %s", job_id, rid, exc)
+
+
+@router.post("/{job_id}/replays", response_model=ReplayListResponse)
+async def generate_replays_endpoint(
+    job_id: str,
+    request: ReplayGenerateRequest,
+    background_tasks: BackgroundTasks,
+) -> ReplayListResponse:
+    """
+    Generate subclip replays for selected candidate transition events.
+    Supports configurable pre-roll, post-roll, and tactical 2D pitch radar overlay.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    service = ReplayService()
+    try:
+        events = service.load_events(job_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    event_map = {e.event_id: e for e in events}
+    for eid in request.event_ids:
+        if eid not in event_map:
+            raise HTTPException(status_code=400, detail=f"Event ID '{eid}' not found in job '{job_id}'.")
+
+    try:
+        source_path = service.find_source_video(job_id)
+        source_meta = validate_and_get_metadata(source_path)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Cannot read source video for job '{job_id}': {exc}")
+
+    existing_replays = service.load_replays_manifest(job_id)
+    existing_by_id = {r.replay_id: r for r in existing_replays}
+
+    newly_queued_ids: List[str] = []
+    result_replays: List[ReplayMetadata] = []
+
+    for eid in request.event_ids:
+        ev = event_map[eid]
+        prep = service.prepare_replay_entry(
+            job_id=job_id,
+            event=ev,
+            source_meta=source_meta,
+            pre_roll_seconds=request.pre_roll_seconds,
+            post_roll_seconds=request.post_roll_seconds,
+            include_radar=request.include_radar,
+        )
+
+        # Prevent duplicate concurrent/identical generation
+        if prep.replay_id in existing_by_id:
+            curr = existing_by_id[prep.replay_id]
+            if curr.status in (ReplayStatus.completed, ReplayStatus.processing, ReplayStatus.queued):
+                result_replays.append(curr)
+                continue
+
+        existing_by_id[prep.replay_id] = prep
+        newly_queued_ids.append(prep.replay_id)
+        result_replays.append(prep)
+
+    service.save_replays_manifest(job_id, list(existing_by_id.values()))
+
+    if newly_queued_ids:
+        background_tasks.add_task(_process_replays_background, job_id, newly_queued_ids)
+
+    return ReplayListResponse(
+        job_id=job_id,
+        total_replays=len(result_replays),
+        replays=result_replays,
+    )
+
+
+@router.get("/{job_id}/replays", response_model=ReplayListResponse)
+async def list_replays_endpoint(
+    job_id: str,
+    status: Optional[str] = Query(None, description="Filter by status: queued, processing, completed, failed"),
+    event_id: Optional[str] = Query(None, description="Filter by event_id"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> ReplayListResponse:
+    """
+    List generated replays and processing statuses for a job.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    service = ReplayService()
+    replays = service.load_replays_manifest(job_id)
+
+    if status:
+        replays = [r for r in replays if r.status.value == status]
+    if event_id:
+        replays = [r for r in replays if r.event_id == event_id]
+
+    total = len(replays)
+    paged = replays[offset : offset + limit]
+
+    return ReplayListResponse(
+        job_id=job_id,
+        total_replays=total,
+        replays=paged,
+    )
+
+
+@router.get("/{job_id}/replays/{replay_id}", response_model=ReplayMetadata)
+async def get_replay_detail_endpoint(job_id: str, replay_id: str) -> ReplayMetadata:
+    """
+    Retrieve metadata, boundaries, radar status, and errors for a specific replay.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    service = ReplayService()
+    replays = service.load_replays_manifest(job_id)
+    for r in replays:
+        if r.replay_id == replay_id:
+            return r
+
+    raise HTTPException(status_code=404, detail=f"Replay '{replay_id}' not found for job '{job_id}'.")
+
+
+@router.get("/{job_id}/replays/{replay_id}/video")
+async def get_replay_video_endpoint(job_id: str, replay_id: str) -> FileResponse:
+    """
+    Serve replay MP4 video inline for browser playback.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    service = ReplayService()
+    replay_dir = service.get_replay_dir(job_id)
+    safe_replay = _sanitize_id(replay_id)
+    video_path = (replay_dir / f"{safe_replay}.mp4").resolve()
+
+    if not str(video_path).startswith(str(service.output_base)):
+        raise HTTPException(status_code=400, detail="Invalid replay path.")
+    if not video_path.exists() or video_path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail=f"Replay video '{replay_id}.mp4' not found or empty.")
+
+    return FileResponse(
+        str(video_path),
+        media_type="video/mp4",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_replay}.mp4"',
+            "Accept-Ranges": "bytes",
+        },
+    )
+
+
+@router.get("/{job_id}/replays/{replay_id}/download")
+async def download_replay_endpoint(job_id: str, replay_id: str) -> FileResponse:
+    """
+    Download replay MP4 video with attachment disposition.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    service = ReplayService()
+    replays = service.load_replays_manifest(job_id)
+    rep = next((r for r in replays if r.replay_id == replay_id), None)
+    if rep is None:
+        raise HTTPException(status_code=404, detail=f"Replay '{replay_id}' not found.")
+
+    replay_dir = service.get_replay_dir(job_id)
+    safe_replay = _sanitize_id(replay_id)
+    video_path = (replay_dir / f"{safe_replay}.mp4").resolve()
+
+    if not str(video_path).startswith(str(service.output_base)):
+        raise HTTPException(status_code=400, detail="Invalid replay path.")
+    if not video_path.exists() or video_path.stat().st_size == 0:
+        raise HTTPException(status_code=404, detail=f"Replay video '{replay_id}.mp4' not found or empty.")
+
+    filename = f"{job_id[:8]}_{rep.event_id}_{rep.team}_replay.mp4"
+    return FileResponse(
+        str(video_path),
+        media_type="video/mp4",
+        filename=filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+
+@router.delete("/{job_id}/replays/{replay_id}", response_model=ReplayDeleteResponse)
+async def delete_replay_endpoint(job_id: str, replay_id: str) -> ReplayDeleteResponse:
+    """
+    Delete a generated replay clip and its persisted manifest record.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    service = ReplayService()
+    deleted = service.delete_replay(job_id, replay_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Replay '{replay_id}' not found for job '{job_id}'.")
+
+    return ReplayDeleteResponse(status="deleted", replay_id=replay_id)
+
 
 
