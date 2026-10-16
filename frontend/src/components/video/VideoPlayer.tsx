@@ -66,17 +66,22 @@ export function VideoPlayer({
         ) : (
           <video
             ref={videoRef}
-            src={src}
             controls
             playsInline
             preload="metadata"
+            onLoadedMetadata={() => setIsLoading(false)}
+            onLoadedData={() => setIsLoading(false)}
             onCanPlay={() => setIsLoading(false)}
+            onPlay={() => setIsLoading(false)}
             onError={() => {
               setIsLoading(false)
               setHasError(true)
             }}
             className="w-full h-full object-contain"
-          />
+          >
+            <source src={src} type="video/mp4" />
+            Your browser does not support HTML5 video playback.
+          </video>
         )}
       </div>
 

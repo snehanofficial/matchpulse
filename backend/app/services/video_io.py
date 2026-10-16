@@ -138,3 +138,37 @@ def create_video_writer(
     if not writer.isOpened():
         raise RuntimeError(f"Cannot create video writer at {output_path}")
     return writer
+
+
+def ensure_browser_compatible_video(video_path: Path) -> None:
+    """
+    Transcode MP4 video to H.264 (yuv420p) with faststart so HTML5 web browsers can decode and stream it.
+    """
+    try:
+        import shutil
+        import subprocess
+        import imageio_ffmpeg
+
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        tmp_out = video_path.with_name(f"{video_path.stem}_web{video_path.suffix}")
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-i",
+            str(video_path),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(tmp_out),
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if res.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            shutil.move(str(tmp_out), str(video_path))
+    except Exception as exc:
+        logger.warning("Could not convert video to browser-compatible H.264: %s", exc)
+

@@ -304,6 +304,7 @@ async def get_annotated_video(job_id: str):
         path=str(video_path),
         media_type="video/mp4",
         filename="annotated.mp4",
+        content_disposition_type="inline",
     )
 
 

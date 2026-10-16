@@ -19,6 +19,7 @@ dependencies = [
     "tqdm>=4.66.0",
     "ultralytics==8.3.40",
     "uvicorn[standard]>=0.30.0",
+    "imageio-ffmpeg>=0.5.1",
 ]
 
 [[tool.uv.index]]

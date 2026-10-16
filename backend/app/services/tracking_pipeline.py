@@ -53,6 +53,7 @@ from app.services.tracker import PlayerTracker
 from app.services.video_io import (
     VideoValidationError,
     create_video_writer,
+    ensure_browser_compatible_video,
     iter_frames,
     validate_and_get_metadata,
 )
@@ -422,6 +423,7 @@ def run_pipeline(
     # ── Finalise ──────────────────────────────────────────────────────────────
     if frame_writer is not None:
         frame_writer.release()
+        ensure_browser_compatible_video(output_video_path)
 
     _progress(95, "saving_observations")
     observations_path.parent.mkdir(parents=True, exist_ok=True)
