@@ -1,0 +1,66 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+out/
+.next/
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Python test & lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Video files & tracking output
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+runs/
+output/
+outputs/
+videos/
+uploads/
+
+# Model weights & large datasets
+*.pt
+*.pth
+*.onnx
+*.weights
+*.bin
+*.h5
+*.tflite
+models/*.pt
+weights/
+datasets/
+data/
+
+# OS / Editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.log
