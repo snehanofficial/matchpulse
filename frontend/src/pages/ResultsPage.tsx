@@ -298,7 +298,10 @@ export function ResultsPage() {
 
       {activeTab === 'pitch' && (
         <div className="space-y-4">
-          <PitchDiagramSection jobId={resolvedJobId} />
+          <PitchDiagramSection
+            jobId={resolvedJobId}
+            durationSeconds={results?.summary?.duration_seconds ?? 30.0}
+          />
         </div>
       )}
 

@@ -117,8 +117,33 @@ export const api = {
     return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/observations`
   },
 
-  getPitchDiagramUrl(jobId: string): string {
-    return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/pitch-diagram`
+  getPitchDiagramUrl(
+    jobId: string,
+    params?: {
+      frame_index?: number
+      timestamp?: number
+      show_trails?: boolean
+      trail_seconds?: number
+      draw_mode?: 'current' | 'trails' | 'heatmap'
+    },
+  ): string {
+    const url = new URL(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/pitch-diagram`, window.location.origin)
+    if (params?.frame_index !== undefined) {
+      url.searchParams.set('frame_index', String(params.frame_index))
+    }
+    if (params?.timestamp !== undefined) {
+      url.searchParams.set('timestamp', String(params.timestamp))
+    }
+    if (params?.show_trails !== undefined) {
+      url.searchParams.set('show_trails', String(params.show_trails))
+    }
+    if (params?.trail_seconds !== undefined) {
+      url.searchParams.set('trail_seconds', String(params.trail_seconds))
+    }
+    if (params?.draw_mode !== undefined) {
+      url.searchParams.set('draw_mode', params.draw_mode)
+    }
+    return url.pathname + url.search
   },
 
   getSpatialAnalyticsUrl(jobId: string): string {
