@@ -7,6 +7,7 @@ import {
   UploadCloud,
   FileQuestion,
   Compass,
+  Activity,
 } from 'lucide-react'
 import { api } from '../lib/api-client'
 import { ApiError } from '../lib/errors'
@@ -19,6 +20,7 @@ import { ErrorState } from '../components/ui/ErrorState'
 import { VideoPlayer } from '../components/video/VideoPlayer'
 import { TrackingSummaryCard } from '../features/results/TrackingSummaryCard'
 import { PitchDiagramSection } from '../features/results/PitchDiagramSection'
+import { SpatialAnalyticsSection } from '../features/spatial/SpatialAnalyticsSection'
 import { ObservationsTable } from '../features/tracking/ObservationsTable'
 import { useRecentJobs } from '../hooks/useRecentJobs'
 
@@ -29,7 +31,7 @@ export function ResultsPage() {
   const navigate = useNavigate()
   const { jobs } = useRecentJobs()
 
-  const [activeTab, setActiveTab] = useState<'video' | 'pitch' | 'observations'>('video')
+  const [activeTab, setActiveTab] = useState<'video' | 'pitch' | 'spatial' | 'observations'>('video')
   const [manualJobId, setManualJobId] = useState('')
 
   // Determine which jobId to query: route param -> first completed recent job -> default sample
@@ -238,6 +240,18 @@ export function ResultsPage() {
         </button>
 
         <button
+          onClick={() => setActiveTab('spatial')}
+          className={`pb-3 px-1 border-b-2 transition-colors select-none flex items-center gap-1.5 ${
+            activeTab === 'spatial'
+              ? 'border-[var(--mp-color-brand-primary)] text-[var(--mp-color-brand-primary)] font-semibold'
+              : 'border-transparent text-[var(--mp-color-neutral-gray600)] hover:text-[var(--mp-color-neutral-gray900)]'
+          }`}
+        >
+          <Activity className="w-4 h-4" />
+          <span>Spatial Analytics</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('observations')}
           className={`pb-3 px-1 border-b-2 transition-colors select-none flex items-center gap-1.5 ${
             activeTab === 'observations'
@@ -264,6 +278,16 @@ export function ResultsPage() {
       {activeTab === 'pitch' && (
         <div className="space-y-4">
           <PitchDiagramSection jobId={resolvedJobId} />
+        </div>
+      )}
+
+      {activeTab === 'spatial' && (
+        <div className="space-y-4">
+          <SpatialAnalyticsSection
+            jobId={resolvedJobId}
+            spatialAnalytics={results?.spatial_analytics}
+            onContextUpdated={() => refetchResults()}
+          />
         </div>
       )}
 

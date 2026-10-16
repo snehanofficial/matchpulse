@@ -3,6 +3,8 @@ import type {
   JobCreateResponse,
   JobResultResponse,
   JobStatusResponse,
+  MatchContextConfig,
+  SpatialAnalyticsResult,
   TrackObservation,
 } from '../types'
 import { ApiError } from './errors'
@@ -40,11 +42,18 @@ export const api = {
     return handleResponse<HealthResponse>(res)
   },
 
-  async createJob(file: File, calibrationFile?: File | null): Promise<JobCreateResponse> {
+  async createJob(
+    file: File,
+    calibrationFile?: File | null,
+    matchContext?: MatchContextConfig | null,
+  ): Promise<JobCreateResponse> {
     const formData = new FormData()
     formData.append('file', file)
     if (calibrationFile) {
       formData.append('calibration_file', calibrationFile)
+    }
+    if (matchContext) {
+      formData.append('match_context', JSON.stringify(matchContext))
     }
 
     const res = await fetch(`${BASE_URL}/api/jobs`, {
@@ -69,6 +78,30 @@ export const api = {
     return handleResponse<TrackObservation[]>(res)
   },
 
+  async getMatchContext(jobId: string): Promise<MatchContextConfig> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/context`)
+    return handleResponse<MatchContextConfig>(res)
+  },
+
+  async updateMatchContext(
+    jobId: string,
+    context: MatchContextConfig,
+  ): Promise<SpatialAnalyticsResult> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/context`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(context),
+    })
+    return handleResponse<SpatialAnalyticsResult>(res)
+  },
+
+  async getSpatialAnalytics(jobId: string): Promise<SpatialAnalyticsResult> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/spatial-analytics`)
+    return handleResponse<SpatialAnalyticsResult>(res)
+  },
+
   getVideoUrl(jobId: string): string {
     return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/video`
   },
@@ -79,5 +112,9 @@ export const api = {
 
   getPitchDiagramUrl(jobId: string): string {
     return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/pitch-diagram`
+  },
+
+  getSpatialAnalyticsUrl(jobId: string): string {
+    return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/spatial-analytics`
   },
 }

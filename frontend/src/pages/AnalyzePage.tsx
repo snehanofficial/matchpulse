@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
-import { CheckCircle2, AlertTriangle, ArrowRight, Info } from 'lucide-react'
+import { CheckCircle2, AlertTriangle, ArrowRight, Info, RotateCcw } from 'lucide-react'
 import { PageHeader } from '../components/layout/PageHeader'
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
@@ -9,6 +9,7 @@ import { CalibrationPicker } from '../features/analysis/CalibrationPicker'
 import { api } from '../lib/api-client'
 import { parseErrorMessage } from '../lib/errors'
 import { useRecentJobs } from '../hooks/useRecentJobs'
+import type { AttackingDirection, MatchContextConfig } from '../types'
 
 export function AnalyzePage() {
   const navigate = useNavigate()
@@ -16,6 +17,11 @@ export function AnalyzePage() {
 
   const [videoFile, setVideoFile] = useState<File | null>(null)
   const [calibrationFile, setCalibrationFile] = useState<File | null>(null)
+  const [teamAName, setTeamAName] = useState('Team A')
+  const [teamBName, setTeamBName] = useState('Team B')
+  const [teamADir, setTeamADir] = useState<AttackingDirection>('left_to_right')
+  const [teamBDir, setTeamBDir] = useState<AttackingDirection>('right_to_left')
+  const [showMatchContext, setShowMatchContext] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -26,8 +32,15 @@ export function AnalyzePage() {
     setIsSubmitting(true)
     setErrorMessage(null)
 
+    const matchContext: MatchContextConfig = {
+      team_a_name: teamAName.trim() || 'Team A',
+      team_b_name: teamBName.trim() || 'Team B',
+      team_a_direction: teamADir,
+      team_b_direction: teamBDir,
+    }
+
     try {
-      const response = await api.createJob(videoFile, calibrationFile)
+      const response = await api.createJob(videoFile, calibrationFile, matchContext)
 
       // Store in session recent jobs
       addJob({
@@ -86,6 +99,113 @@ export function AnalyzePage() {
                 onFileSelect={setCalibrationFile}
                 disabled={isSubmitting}
               />
+            </div>
+
+            {/* Match Context & Attacking Directions Configuration */}
+            <div className="pt-4 border-t border-[var(--mp-border-color-default)] space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <label className="block text-sm font-medium text-[var(--mp-color-neutral-gray900)]">
+                    Match Context & Attacking Directions (Optional)
+                  </label>
+                  <p className="text-xs text-[var(--mp-color-neutral-gray500)]">
+                    Define teams and pitch attacking directions for tactical progression and spatial analytics.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowMatchContext(!showMatchContext)}
+                >
+                  {showMatchContext ? 'Hide Settings' : 'Configure Context'}
+                </Button>
+              </div>
+
+              {showMatchContext && (
+                <div className="p-4 bg-[var(--mp-color-neutral-gray50)] rounded-[var(--mp-radius-control)] border border-[var(--mp-border-color-default)] space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Team A */}
+                    <div className="space-y-2 p-3 bg-white rounded border border-[var(--mp-border-color-default)]">
+                      <span className="text-xs font-semibold text-[#2563EB]">Team A</span>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[var(--mp-color-neutral-gray700)] mb-1">
+                          Team Name
+                        </label>
+                        <input
+                          type="text"
+                          value={teamAName}
+                          onChange={(e) => setTeamAName(e.target.value)}
+                          disabled={isSubmitting}
+                          className="w-full text-xs px-2.5 py-1.5 border border-[var(--mp-border-color-default)] rounded focus:outline-none focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[var(--mp-color-neutral-gray700)] mb-1">
+                          Attacking Direction
+                        </label>
+                        <select
+                          value={teamADir}
+                          onChange={(e) => setTeamADir(e.target.value as AttackingDirection)}
+                          disabled={isSubmitting}
+                          className="w-full text-xs px-2.5 py-1.5 border border-[var(--mp-border-color-default)] rounded focus:outline-none focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                        >
+                          <option value="left_to_right">Left to Right (towards x=105m)</option>
+                          <option value="right_to_left">Right to Left (towards x=0m)</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Team B */}
+                    <div className="space-y-2 p-3 bg-white rounded border border-[var(--mp-border-color-default)]">
+                      <span className="text-xs font-semibold text-[#DC2626]">Team B</span>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[var(--mp-color-neutral-gray700)] mb-1">
+                          Team Name
+                        </label>
+                        <input
+                          type="text"
+                          value={teamBName}
+                          onChange={(e) => setTeamBName(e.target.value)}
+                          disabled={isSubmitting}
+                          className="w-full text-xs px-2.5 py-1.5 border border-[var(--mp-border-color-default)] rounded focus:outline-none focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[var(--mp-color-neutral-gray700)] mb-1">
+                          Attacking Direction
+                        </label>
+                        <select
+                          value={teamBDir}
+                          onChange={(e) => setTeamBDir(e.target.value as AttackingDirection)}
+                          disabled={isSubmitting}
+                          className="w-full text-xs px-2.5 py-1.5 border border-[var(--mp-border-color-default)] rounded focus:outline-none focus:ring-1 focus:ring-[var(--mp-color-brand-primary)]"
+                        >
+                          <option value="right_to_left">Right to Left (towards x=0m)</option>
+                          <option value="left_to_right">Left to Right (towards x=105m)</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        setTeamADir((prev) => (prev === 'left_to_right' ? 'right_to_left' : 'left_to_right'))
+                        setTeamBDir((prev) => (prev === 'right_to_left' ? 'left_to_right' : 'right_to_left'))
+                      }}
+                    >
+                      Swap Attacking Directions
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Pipeline Configuration Parameters Details */}
