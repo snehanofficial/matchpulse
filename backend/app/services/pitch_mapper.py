@@ -121,10 +121,15 @@ def estimate_homography(
     if abs(det) < 1e-12 or np.isnan(det):
         return None, None, f"Singular homography matrix (det={det})."
 
-    # Compute reprojection error on the correspondences
+    # Orient H such that correspondences have positive homogeneous divisor w
     src_h = np.column_stack([src, np.ones(len(src))])
     proj_h = (H @ src_h.T).T
     w = proj_h[:, 2:]
+    if np.mean(w) < 0:
+        H = -H
+        proj_h = -proj_h
+        w = -w
+
     # Check for zero or negative homogeneous divisor (behind camera)
     if np.any(np.abs(w) < 1e-6):
         return None, None, "Projection produces points at infinity (divisor near zero)."
@@ -180,7 +185,17 @@ class PitchMapper:
             return
 
         try:
-            self.H = H / H[2, 2] if abs(H[2, 2]) > 1e-12 else H
+            H_cand = H.copy()
+            if self.calibration_points:
+                w_vals = [
+                    H_cand[2, 0] * cp.pixel_x + H_cand[2, 1] * cp.pixel_y + H_cand[2, 2]
+                    for cp in self.calibration_points
+                ]
+                if np.mean(w_vals) < 0:
+                    H_cand = -H_cand
+
+            scale = abs(H_cand[2, 2]) if abs(H_cand[2, 2]) > 1e-12 else 1.0
+            self.H = H_cand / scale
             self.H_inv = np.linalg.inv(self.H)
             self.is_valid = True
             self.error_message = None
@@ -240,6 +255,9 @@ class PitchMapper:
             (pitch_x_m, pitch_y_m, x_norm, y_norm, mapping_status)
         """
         if not self.is_valid or self.H is None:
+            return None, None, None, None, MappingStatus.unmapped
+
+        if pixel_x is None or pixel_y is None:
             return None, None, None, None, MappingStatus.unmapped
 
         if not math.isfinite(pixel_x) or not math.isfinite(pixel_y):

@@ -148,6 +148,8 @@ class JobRecord(BaseModel):
     upload_path: Optional[str] = None
     output_video_path: Optional[str] = None
     observations_path: Optional[str] = None
+    spatial_analytics_path: Optional[str] = None
+    match_context: Optional[Any] = None
 
 
 # ── API response shapes ───────────────────────────────────────────────────────
@@ -188,8 +190,12 @@ class JobResultResponse(BaseModel):
     job_id: str
     video_url: Optional[str] = None
     observations_url: Optional[str] = None
+    pitch_diagram_url: Optional[str] = None
+    spatial_analytics_url: Optional[str] = None
     summary: Optional[TrackingSummary] = None
     metadata: Optional[VideoMetadata] = None
+    match_context: Optional[Any] = None
+    spatial_analytics: Optional[Any] = None
 
 
 class HealthResponse(BaseModel):

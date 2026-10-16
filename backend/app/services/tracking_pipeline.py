@@ -329,11 +329,19 @@ def run_pipeline(
                 cy = (y1 + y2) // 2
                 trails[tid].append((cx, cy))
 
-        # Dynamic calibration update (every 50 frames or if uncalibrated)
-        if pitch_detector is not None and (active_mapper is None or frames_processed % 50 == 1):
+        # Dynamic calibration update per frame
+        current_mapper = active_mapper
+        if pitch_detector is not None:
             dyn_mapper = pitch_detector.calibrate_frame(frame)
             if dyn_mapper.is_valid:
                 active_mapper = dyn_mapper
+                current_mapper = dyn_mapper
+            elif calibration is not None:
+                # User provided a static calibration file; keep using it
+                current_mapper = active_mapper
+            else:
+                # In dynamic mode, preserve unmapped state when evidence is insufficient
+                current_mapper = None
 
         # --- Observations ──────────────────────────────────────────────────
         # Players
@@ -349,8 +357,8 @@ def run_pipeline(
                 bbox_obj = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
                 anchor_x, anchor_y = compute_anchor(bbox_obj, obj_cls)
 
-                if active_mapper and active_mapper.is_valid:
-                    px_m, py_m, x_norm, y_norm, m_status = active_mapper.pixel_to_pitch(anchor_x, anchor_y)
+                if current_mapper and current_mapper.is_valid:
+                    px_m, py_m, x_norm, y_norm, m_status = current_mapper.pixel_to_pitch(anchor_x, anchor_y)
                 else:
                     px_m, py_m, x_norm, y_norm, m_status = None, None, None, None, MappingStatus.unmapped
 
@@ -383,8 +391,8 @@ def run_pipeline(
                 bbox_obj = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
                 anchor_x, anchor_y = compute_anchor(bbox_obj, ObjectClass.ball)
 
-                if active_mapper and active_mapper.is_valid:
-                    px_m, py_m, x_norm, y_norm, m_status = active_mapper.pixel_to_pitch(anchor_x, anchor_y)
+                if current_mapper and current_mapper.is_valid:
+                    px_m, py_m, x_norm, y_norm, m_status = current_mapper.pixel_to_pitch(anchor_x, anchor_y)
                 else:
                     px_m, py_m, x_norm, y_norm, m_status = None, None, None, None, MappingStatus.unmapped
 

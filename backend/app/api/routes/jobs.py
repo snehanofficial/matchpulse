@@ -13,12 +13,14 @@ import logging
 import mimetypes
 import uuid
 from pathlib import Path
+from typing import Optional
 
 from anyio import to_thread
-from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.config import settings
+from app.schemas.spatial import MatchContextConfig, SpatialAnalyticsResult
 from app.schemas.tracking import (
     JobCreateResponse,
     JobResultResponse,
@@ -27,6 +29,7 @@ from app.schemas.tracking import (
     TrackingSummary,
 )
 from app.services import job_registry
+from app.services.spatial_analytics import SpatialAnalyticsEngine
 from app.services.video_io import VideoValidationError, validate_and_get_metadata
 from app.services.tracking_pipeline import run_pipeline
 
@@ -69,6 +72,7 @@ def _run_job_background(
     job_id: str,
     upload_path: Path,
     calibration_path: Optional[Path] = None,
+    match_context: Optional[MatchContextConfig] = None,
 ) -> None:
     """Called in a background thread via FastAPI BackgroundTasks."""
     import cv2
@@ -86,6 +90,8 @@ def _run_job_background(
     output_dir.mkdir(parents=True, exist_ok=True)
     output_video = output_dir / "annotated.mp4"
     observations_file = output_dir / "observations.json"
+    spatial_file = output_dir / "spatial_analytics.json"
+    context_file = output_dir / "match_context.json"
 
     def _cb(pct: int, stage: str) -> None:
         job_registry.update_job(job_id, progress=pct, stage=stage)
@@ -100,14 +106,26 @@ def _run_job_background(
             calibration=calibration_path,
         )
 
-        # Generate diagnostic 2D pitch diagram if observations are available
+        # Generate diagnostic 2D pitch diagram and spatial analytics
         if observations_file.exists():
             try:
-                obs_data = json.loads(observations_file.read_text())
+                obs_data = json.loads(observations_file.read_text(encoding="utf-8"))
                 diagram = draw_pitch_diagram(obs_data)
                 cv2.imwrite(str(output_dir / "pitch_diagram.png"), diagram)
+
+                # Run Spatial Analytics
+                ctx = match_context or MatchContextConfig()
+                engine = SpatialAnalyticsEngine(context=ctx)
+                spatial_result = engine.analyze(
+                    obs_data,
+                    job_id=job_id,
+                    calibration_status=summary.calibration_status or "calibrated",
+                    reprojection_error=summary.reprojection_error,
+                )
+                spatial_file.write_text(spatial_result.model_dump_json(indent=2), encoding="utf-8")
+                context_file.write_text(ctx.model_dump_json(indent=2), encoding="utf-8")
             except Exception as e:
-                logger.warning("Could not generate pitch diagram for job %s: %s", job_id, e)
+                logger.warning("Could not generate pitch diagram / spatial analytics for job %s: %s", job_id, e)
 
         job_registry.update_job(
             job_id,
@@ -116,6 +134,8 @@ def _run_job_background(
             progress=100,
             output_video_path=str(output_video),
             observations_path=str(observations_file),
+            spatial_analytics_path=str(spatial_file) if spatial_file.exists() else None,
+            match_context=match_context,
         )
         logger.info("Job %s completed: %s", job_id, summary)
     except Exception as exc:
@@ -135,9 +155,10 @@ async def create_job(
     file: UploadFile,
     background_tasks: BackgroundTasks,
     calibration_file: Optional[UploadFile] = None,
+    match_context: Optional[str] = Form(None),
 ) -> JobCreateResponse:
     """
-    Accept a video upload, optional calibration JSON, validate, persist, and start processing.
+    Accept a video upload, optional calibration JSON, optional match context JSON, validate, persist, and start processing.
     """
 
     settings.ensure_dirs()
@@ -146,6 +167,14 @@ async def create_job(
         raise HTTPException(status_code=400, detail="Filename missing.")
 
     _assert_allowed_extension(file.filename)
+
+    # Validate match context early if provided
+    context_obj: Optional[MatchContextConfig] = None
+    if match_context:
+        try:
+            context_obj = MatchContextConfig.model_validate_json(match_context)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid match_context configuration: {e}")
 
     safe_name = _safe_filename(file.filename)
     upload_path = settings.UPLOAD_DIR / safe_name
@@ -182,7 +211,7 @@ async def create_job(
         raise HTTPException(status_code=422, detail=str(exc))
 
     record = job_registry.create_job()
-    job_registry.update_job(record.job_id, upload_path=str(upload_path))
+    job_registry.update_job(record.job_id, upload_path=str(upload_path), match_context=context_obj)
 
     cal_path: Optional[Path] = None
     if calibration_file is not None and calibration_file.filename:
@@ -196,7 +225,7 @@ async def create_job(
             raise HTTPException(status_code=422, detail=f"Invalid calibration JSON file: {e}")
 
     # Start background thread (not async — this is CPU/GPU intensive blocking work)
-    background_tasks.add_task(_run_job_background, record.job_id, upload_path, cal_path)
+    background_tasks.add_task(_run_job_background, record.job_id, upload_path, cal_path, context_obj)
 
     return JobCreateResponse(job_id=record.job_id, status=JobStatus.queued)
 
@@ -249,6 +278,9 @@ async def get_job_results(job_id: str) -> JobResultResponse:
             team_b = sum(1 for o in obs if o["team"] == "team_b" and o["track_id"] is not None)
             unknown = sum(1 for o in obs if o["team"] == "unknown" and o["track_id"] is not None)
 
+            mapped_count = sum(1 for o in obs if o.get("mapping_status") == "mapped")
+            coverage = round(mapped_count / max(len(obs), 1), 4) if obs else None
+
             max_ts = max((o["timestamp_seconds"] for o in obs), default=None)
             summary = TrackingSummary(
                 frames_processed=len(frames),
@@ -259,6 +291,8 @@ async def get_job_results(job_id: str) -> JobResultResponse:
                 team_a_player_count=team_a,
                 team_b_player_count=team_b,
                 unknown_team_count=unknown,
+                mapped_observations_count=mapped_count,
+                mapping_coverage=coverage,
             )
 
     if record.upload_path:
@@ -273,13 +307,40 @@ async def get_job_results(job_id: str) -> JobResultResponse:
 
     video_url = f"/api/jobs/{job_id}/video" if record.output_video_path else None
     obs_url = f"/api/jobs/{job_id}/observations" if record.observations_path else None
+    pitch_diagram_url = f"/api/jobs/{job_id}/pitch-diagram" if (settings.OUTPUT_DIR / job_id / "pitch_diagram.png").exists() else None
+    spatial_analytics_url = f"/api/jobs/{job_id}/spatial-analytics" if record.observations_path else None
+
+    # Load or compute spatial analytics
+    spatial_analytics = None
+    output_dir = settings.OUTPUT_DIR / job_id
+    analytics_file = output_dir / "spatial_analytics.json"
+    if analytics_file.exists():
+        try:
+            spatial_analytics = SpatialAnalyticsResult.model_validate_json(analytics_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    elif record.observations_path and Path(record.observations_path).exists():
+        try:
+            obs_data = json.loads(Path(record.observations_path).read_text(encoding="utf-8"))
+            ctx = record.match_context if isinstance(record.match_context, MatchContextConfig) else (
+                MatchContextConfig.model_validate(record.match_context) if record.match_context else MatchContextConfig()
+            )
+            engine = SpatialAnalyticsEngine(context=ctx)
+            spatial_analytics = engine.analyze(obs_data, job_id=job_id)
+            analytics_file.write_text(spatial_analytics.model_dump_json(indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.warning("Could not compute spatial analytics for results %s: %s", job_id, e)
 
     return JobResultResponse(
         job_id=job_id,
         video_url=video_url,
         observations_url=obs_url,
+        pitch_diagram_url=pitch_diagram_url,
+        spatial_analytics_url=spatial_analytics_url,
         summary=summary,
         metadata=metadata,
+        match_context=record.match_context or MatchContextConfig(),
+        spatial_analytics=spatial_analytics,
     )
 
 
@@ -352,4 +413,88 @@ async def get_pitch_diagram(job_id: str):
         media_type="image/png",
         filename="pitch_diagram.png",
     )
+
+
+@router.get("/{job_id}/context", response_model=MatchContextConfig)
+async def get_match_context(job_id: str) -> MatchContextConfig:
+    """Retrieve the configured match context (team directions, thresholds) for a job."""
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.match_context is not None:
+        if isinstance(record.match_context, MatchContextConfig):
+            return record.match_context
+        elif isinstance(record.match_context, dict):
+            return MatchContextConfig.model_validate(record.match_context)
+    return MatchContextConfig()
+
+
+@router.put("/{job_id}/context", response_model=SpatialAnalyticsResult)
+async def update_match_context(
+    job_id: str,
+    context: MatchContextConfig,
+) -> SpatialAnalyticsResult:
+    """
+    Update match context for a completed job and immediately recalculate spatial analytics.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail="Job must be completed before configuring match context.")
+
+    obs_path = Path(record.observations_path)
+    if not obs_path.exists():
+        raise HTTPException(status_code=404, detail="Observations file missing.")
+
+    obs_data = json.loads(obs_path.read_text(encoding="utf-8"))
+    engine = SpatialAnalyticsEngine(context=context)
+
+    output_dir = settings.OUTPUT_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    spatial_result = engine.analyze(obs_data, job_id=job_id)
+
+    (output_dir / "match_context.json").write_text(context.model_dump_json(indent=2), encoding="utf-8")
+    (output_dir / "spatial_analytics.json").write_text(spatial_result.model_dump_json(indent=2), encoding="utf-8")
+
+    job_registry.update_job(
+        job_id,
+        match_context=context,
+        spatial_analytics_path=str(output_dir / "spatial_analytics.json"),
+    )
+    return spatial_result
+
+
+@router.get("/{job_id}/spatial-analytics", response_model=SpatialAnalyticsResult)
+async def get_spatial_analytics(job_id: str) -> SpatialAnalyticsResult:
+    """
+    Retrieve spatial analytics metrics for a completed job.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    output_dir = settings.OUTPUT_DIR / job_id
+    analytics_file = output_dir / "spatial_analytics.json"
+    if analytics_file.exists():
+        try:
+            return SpatialAnalyticsResult.model_validate_json(analytics_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    obs_path = Path(record.observations_path)
+    if not obs_path.exists():
+        raise HTTPException(status_code=404, detail="Observations file missing.")
+
+    obs_data = json.loads(obs_path.read_text(encoding="utf-8"))
+    ctx = record.match_context if isinstance(record.match_context, MatchContextConfig) else (
+        MatchContextConfig.model_validate(record.match_context) if record.match_context else MatchContextConfig()
+    )
+    engine = SpatialAnalyticsEngine(context=ctx)
+    res = engine.analyze(obs_data, job_id=job_id)
+    analytics_file.write_text(res.model_dump_json(indent=2), encoding="utf-8")
+    return res
+
 

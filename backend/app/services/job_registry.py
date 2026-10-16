@@ -30,6 +30,15 @@ def get_job(job_id: str) -> Optional[JobRecord]:
         from app.core.config import settings
         out_dir = settings.OUTPUT_DIR / job_id
         if out_dir.is_dir() and (out_dir / "observations.json").exists():
+            context = None
+            ctx_file = out_dir / "match_context.json"
+            if ctx_file.exists():
+                try:
+                    from app.schemas.spatial import MatchContextConfig
+                    context = MatchContextConfig.model_validate_json(ctx_file.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+
             record = JobRecord(
                 job_id=job_id,
                 status=JobStatus.completed,
@@ -37,6 +46,8 @@ def get_job(job_id: str) -> Optional[JobRecord]:
                 stage="completed",
                 output_video_path=str(out_dir / "annotated.mp4") if (out_dir / "annotated.mp4").exists() else None,
                 observations_path=str(out_dir / "observations.json"),
+                spatial_analytics_path=str(out_dir / "spatial_analytics.json") if (out_dir / "spatial_analytics.json").exists() else None,
+                match_context=context,
             )
             _registry[job_id] = record
             return record
