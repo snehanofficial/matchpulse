@@ -149,6 +149,7 @@ class JobRecord(BaseModel):
     output_video_path: Optional[str] = None
     observations_path: Optional[str] = None
     spatial_analytics_path: Optional[str] = None
+    events_path: Optional[str] = None
     match_context: Optional[Any] = None
 
 
@@ -192,10 +193,12 @@ class JobResultResponse(BaseModel):
     observations_url: Optional[str] = None
     pitch_diagram_url: Optional[str] = None
     spatial_analytics_url: Optional[str] = None
+    events_url: Optional[str] = None
     summary: Optional[TrackingSummary] = None
     metadata: Optional[VideoMetadata] = None
     match_context: Optional[Any] = None
     spatial_analytics: Optional[Any] = None
+    events_summary: Optional[Any] = None
 
 
 class HealthResponse(BaseModel):

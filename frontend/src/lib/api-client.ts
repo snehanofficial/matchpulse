@@ -1,4 +1,7 @@
 import type {
+  AttackTransitionEvent,
+  ControlEstimate,
+  EventDetectionSummary,
   HealthResponse,
   JobCreateResponse,
   JobResultResponse,
@@ -116,5 +119,58 @@ export const api = {
 
   getSpatialAnalyticsUrl(jobId: string): string {
     return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/spatial-analytics`
+  },
+
+  async getEventsSummary(jobId: string): Promise<EventDetectionSummary> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/events/summary`)
+    return handleResponse<EventDetectionSummary>(res)
+  },
+
+  async getEvents(
+    jobId: string,
+    params?: {
+      event_type?: string
+      team?: string
+      confidence?: string
+      limit?: number
+      offset?: number
+    }
+  ): Promise<AttackTransitionEvent[]> {
+    const searchParams = new URLSearchParams()
+    if (params?.event_type && params.event_type !== 'all') {
+      searchParams.set('event_type', params.event_type)
+    }
+    if (params?.team && params.team !== 'all') {
+      searchParams.set('team', params.team)
+    }
+    if (params?.confidence && params.confidence !== 'all') {
+      searchParams.set('confidence', params.confidence)
+    }
+    if (params?.limit !== undefined) {
+      searchParams.set('limit', String(params.limit))
+    }
+    if (params?.offset !== undefined) {
+      searchParams.set('offset', String(params.offset))
+    }
+    const qs = searchParams.toString()
+    const url = `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/events${qs ? `?${qs}` : ''}`
+    const res = await fetch(url)
+    return handleResponse<AttackTransitionEvent[]>(res)
+  },
+
+  async getEventDetail(jobId: string, eventId: string): Promise<AttackTransitionEvent> {
+    const res = await fetch(
+      `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/events/${encodeURIComponent(eventId)}`
+    )
+    return handleResponse<AttackTransitionEvent>(res)
+  },
+
+  async getControlEstimates(jobId: string): Promise<ControlEstimate[]> {
+    const res = await fetch(`${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/control`)
+    return handleResponse<ControlEstimate[]>(res)
+  },
+
+  getEventsUrl(jobId: string): string {
+    return `${BASE_URL}/api/jobs/${encodeURIComponent(jobId)}/events`
   },
 }

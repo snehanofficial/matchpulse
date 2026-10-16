@@ -1,3 +1,12 @@
+from app.schemas.events import (
+    AttackTransitionEvent,
+    ConfidenceLevel,
+    ControlEstimate,
+    EventDetectionConfig,
+    EventDetectionSummary,
+    EventType,
+    TransitionEvidence,
+)
 from app.schemas.spatial import (
     AttackingDirection,
     BallSpatialSummary,
@@ -28,11 +37,17 @@ from app.schemas.tracking import (
 )
 
 __all__ = [
+    "AttackTransitionEvent",
     "AttackingDirection",
     "BallSpatialSummary",
     "BoundingBox",
     "CalibrationPoint",
+    "ConfidenceLevel",
+    "ControlEstimate",
     "CoordinateOrientation",
+    "EventDetectionConfig",
+    "EventDetectionSummary",
+    "EventType",
     "JobCreateResponse",
     "JobRecord",
     "JobResultResponse",
@@ -51,5 +66,6 @@ __all__ = [
     "ThirdDistribution",
     "TrackObservation",
     "TrackingSummary",
+    "TransitionEvidence",
     "VideoMetadata",
 ]

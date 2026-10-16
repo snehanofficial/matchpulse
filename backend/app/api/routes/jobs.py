@@ -13,13 +13,19 @@ import logging
 import mimetypes
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from anyio import to_thread
-from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
 from app.core.config import settings
+from app.schemas.events import (
+    AttackTransitionEvent,
+    ControlEstimate,
+    EventDetectionConfig,
+    EventDetectionSummary,
+)
 from app.schemas.spatial import MatchContextConfig, SpatialAnalyticsResult
 from app.schemas.tracking import (
     JobCreateResponse,
@@ -29,9 +35,12 @@ from app.schemas.tracking import (
     TrackingSummary,
 )
 from app.services import job_registry
+from app.services.control_estimator import ControlEstimator
+from app.services.event_aggregator import EventAggregator
 from app.services.spatial_analytics import SpatialAnalyticsEngine
-from app.services.video_io import VideoValidationError, validate_and_get_metadata
 from app.services.tracking_pipeline import run_pipeline
+from app.services.transition_detector import TransitionDetector
+from app.services.video_io import VideoValidationError, validate_and_get_metadata
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -124,9 +133,27 @@ def _run_job_background(
                 )
                 spatial_file.write_text(spatial_result.model_dump_json(indent=2), encoding="utf-8")
                 context_file.write_text(ctx.model_dump_json(indent=2), encoding="utf-8")
-            except Exception as e:
-                logger.warning("Could not generate pitch diagram / spatial analytics for job %s: %s", job_id, e)
 
+                # Run Attack Transition Detection (Phase 4)
+                ctrl_estimator = ControlEstimator()
+                ctrl_estimates = ctrl_estimator.estimate_sequence(obs_data)
+                trans_detector = TransitionDetector(context=ctx)
+                raw_events = trans_detector.detect_all(obs_data, ctrl_estimates)
+                aggregator = EventAggregator()
+                events_summary = aggregator.aggregate_and_deduplicate(
+                    raw_events,
+                    job_id=job_id,
+                    total_frames=summary.frames_processed,
+                    observations=obs_data,
+                )
+                events_file = output_dir / "attack_transitions.json"
+                control_file = output_dir / "control_estimates.json"
+                events_file.write_text(events_summary.model_dump_json(indent=2), encoding="utf-8")
+                control_file.write_text(json.dumps([c.model_dump() for c in ctrl_estimates], indent=2), encoding="utf-8")
+            except Exception as e:
+                logger.warning("Could not generate pitch diagram / spatial / events for job %s: %s", job_id, e)
+
+        events_file = output_dir / "attack_transitions.json"
         job_registry.update_job(
             job_id,
             status=JobStatus.completed,
@@ -135,6 +162,7 @@ def _run_job_background(
             output_video_path=str(output_video),
             observations_path=str(observations_file),
             spatial_analytics_path=str(spatial_file) if spatial_file.exists() else None,
+            events_path=str(events_file) if events_file.exists() else None,
             match_context=match_context,
         )
         logger.info("Job %s completed: %s", job_id, summary)
@@ -331,16 +359,27 @@ async def get_job_results(job_id: str) -> JobResultResponse:
         except Exception as e:
             logger.warning("Could not compute spatial analytics for results %s: %s", job_id, e)
 
+    # Load or compute events summary (Phase 4)
+    events_url = f"/api/jobs/{job_id}/events" if record.observations_path else None
+    events_summary = None
+    if record.observations_path:
+        try:
+            events_summary = _get_or_compute_events(job_id, record)
+        except Exception as e:
+            logger.warning("Could not compute events summary for results %s: %s", job_id, e)
+
     return JobResultResponse(
         job_id=job_id,
         video_url=video_url,
         observations_url=obs_url,
         pitch_diagram_url=pitch_diagram_url,
         spatial_analytics_url=spatial_analytics_url,
+        events_url=events_url,
         summary=summary,
         metadata=metadata,
         match_context=record.match_context or MatchContextConfig(),
         spatial_analytics=spatial_analytics,
+        events_summary=events_summary,
     )
 
 
@@ -429,13 +468,85 @@ async def get_match_context(job_id: str) -> MatchContextConfig:
     return MatchContextConfig()
 
 
+def _get_or_compute_events(
+    job_id: str,
+    record: JobRecord,
+    context: Optional[MatchContextConfig] = None,
+    force_recompute: bool = False,
+) -> EventDetectionSummary:
+    output_dir = settings.OUTPUT_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    events_file = output_dir / "attack_transitions.json"
+    control_file = output_dir / "control_estimates.json"
+
+    if not force_recompute and events_file.exists():
+        try:
+            return EventDetectionSummary.model_validate_json(events_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    if not record.observations_path:
+        raise HTTPException(status_code=404, detail="Observations path missing.")
+
+    obs_path = Path(record.observations_path)
+    if not obs_path.exists():
+        raise HTTPException(status_code=404, detail="Observations file missing.")
+
+    obs_data = json.loads(obs_path.read_text(encoding="utf-8"))
+    ctx = context or (
+        record.match_context if isinstance(record.match_context, MatchContextConfig)
+        else (MatchContextConfig.model_validate(record.match_context) if record.match_context else MatchContextConfig())
+    )
+
+    ctrl_estimator = ControlEstimator()
+    ctrl_estimates = ctrl_estimator.estimate_sequence(obs_data)
+    trans_detector = TransitionDetector(context=ctx)
+    raw_events = trans_detector.detect_all(obs_data, ctrl_estimates)
+    aggregator = EventAggregator()
+    frames_count = len({o.get("frame_index", 0) for o in obs_data})
+    events_summary = aggregator.aggregate_and_deduplicate(
+        raw_events,
+        job_id=job_id,
+        total_frames=frames_count,
+        observations=obs_data,
+    )
+
+    events_file.write_text(events_summary.model_dump_json(indent=2), encoding="utf-8")
+    control_file.write_text(json.dumps([c.model_dump() for c in ctrl_estimates], indent=2), encoding="utf-8")
+
+    job_registry.update_job(job_id, events_path=str(events_file))
+    return events_summary
+
+
+def _get_or_compute_control(job_id: str, record: JobRecord) -> List[ControlEstimate]:
+    output_dir = settings.OUTPUT_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    control_file = output_dir / "control_estimates.json"
+    if control_file.exists():
+        try:
+            raw = json.loads(control_file.read_text(encoding="utf-8"))
+            return [ControlEstimate.model_validate(c) for c in raw]
+        except Exception:
+            pass
+
+    if not record.observations_path or not Path(record.observations_path).exists():
+        raise HTTPException(status_code=404, detail="Observations file missing.")
+
+    obs_data = json.loads(Path(record.observations_path).read_text(encoding="utf-8"))
+    ctrl_estimator = ControlEstimator()
+    ctrl_estimates = ctrl_estimator.estimate_sequence(obs_data)
+    control_file.write_text(json.dumps([c.model_dump() for c in ctrl_estimates], indent=2), encoding="utf-8")
+    return ctrl_estimates
+
+
 @router.put("/{job_id}/context", response_model=SpatialAnalyticsResult)
 async def update_match_context(
     job_id: str,
     context: MatchContextConfig,
 ) -> SpatialAnalyticsResult:
     """
-    Update match context for a completed job and immediately recalculate spatial analytics.
+    Update match context for a completed job and immediately recalculate spatial analytics
+    and attack transition candidates.
     """
     record = job_registry.get_job(job_id)
     if record is None:
@@ -456,6 +567,12 @@ async def update_match_context(
 
     (output_dir / "match_context.json").write_text(context.model_dump_json(indent=2), encoding="utf-8")
     (output_dir / "spatial_analytics.json").write_text(spatial_result.model_dump_json(indent=2), encoding="utf-8")
+
+    # Recompute attack transitions with updated context
+    try:
+        _get_or_compute_events(job_id, record, context=context, force_recompute=True)
+    except Exception as e:
+        logger.warning("Could not recompute events on context update for %s: %s", job_id, e)
 
     job_registry.update_job(
         job_id,
@@ -496,5 +613,85 @@ async def get_spatial_analytics(job_id: str) -> SpatialAnalyticsResult:
     res = engine.analyze(obs_data, job_id=job_id)
     analytics_file.write_text(res.model_dump_json(indent=2), encoding="utf-8")
     return res
+
+
+# ── Phase 4: Attack Transition Finder Endpoints ──────────────────────────────
+
+@router.get("/{job_id}/events/summary", response_model=EventDetectionSummary)
+async def get_events_summary_endpoint(job_id: str) -> EventDetectionSummary:
+    """
+    Retrieve aggregate candidate attack transition summary for a completed job.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    return _get_or_compute_events(job_id, record)
+
+
+@router.get("/{job_id}/events", response_model=List[AttackTransitionEvent])
+async def list_events_endpoint(
+    job_id: str,
+    event_type: Optional[str] = Query(None, description="Filter by event type"),
+    team: Optional[str] = Query(None, description="Filter by team ('team_a', 'team_b', 'unknown')"),
+    confidence: Optional[str] = Query(None, description="Filter by confidence level ('low', 'medium', 'high')"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+) -> List[AttackTransitionEvent]:
+    """
+    List candidate attack transition events with optional filtering and pagination.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    summary = _get_or_compute_events(job_id, record)
+    events = summary.events
+
+    if event_type:
+        events = [e for e in events if e.event_type.value == event_type]
+    if team:
+        events = [e for e in events if e.team == team]
+    if confidence:
+        events = [e for e in events if e.confidence_level.value == confidence]
+
+    return events[offset : offset + limit]
+
+
+@router.get("/{job_id}/events/{event_id}", response_model=AttackTransitionEvent)
+async def get_event_detail_endpoint(job_id: str, event_id: str) -> AttackTransitionEvent:
+    """
+    Retrieve full details and supporting evidence for a single candidate transition event.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    summary = _get_or_compute_events(job_id, record)
+    for e in summary.events:
+        if e.event_id == event_id:
+            return e
+
+    raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found in job '{job_id}'.")
+
+
+@router.get("/{job_id}/control", response_model=List[ControlEstimate])
+async def get_control_estimates_endpoint(job_id: str) -> List[ControlEstimate]:
+    """
+    Retrieve frame-by-frame team control estimates for diagnostic review.
+    """
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail=f"Job is {record.status.value}, not completed.")
+
+    return _get_or_compute_control(job_id, record)
 
 

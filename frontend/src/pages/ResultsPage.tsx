@@ -8,6 +8,7 @@ import {
   FileQuestion,
   Compass,
   Activity,
+  Zap,
 } from 'lucide-react'
 import { api } from '../lib/api-client'
 import { ApiError } from '../lib/errors'
@@ -21,6 +22,7 @@ import { VideoPlayer } from '../components/video/VideoPlayer'
 import { TrackingSummaryCard } from '../features/results/TrackingSummaryCard'
 import { PitchDiagramSection } from '../features/results/PitchDiagramSection'
 import { SpatialAnalyticsSection } from '../features/spatial/SpatialAnalyticsSection'
+import { AttackTransitionsSection } from '../features/events/AttackTransitionsSection'
 import { ObservationsTable } from '../features/tracking/ObservationsTable'
 import { useRecentJobs } from '../hooks/useRecentJobs'
 
@@ -31,7 +33,9 @@ export function ResultsPage() {
   const navigate = useNavigate()
   const { jobs } = useRecentJobs()
 
-  const [activeTab, setActiveTab] = useState<'video' | 'pitch' | 'spatial' | 'observations'>('video')
+  const [activeTab, setActiveTab] = useState<
+    'video' | 'pitch' | 'spatial' | 'transitions' | 'observations'
+  >('video')
   const [manualJobId, setManualJobId] = useState('')
 
   // Determine which jobId to query: route param -> first completed recent job -> default sample
@@ -252,6 +256,23 @@ export function ResultsPage() {
         </button>
 
         <button
+          onClick={() => setActiveTab('transitions')}
+          className={`pb-3 px-1 border-b-2 transition-colors select-none flex items-center gap-1.5 ${
+            activeTab === 'transitions'
+              ? 'border-[var(--mp-color-brand-primary)] text-[var(--mp-color-brand-primary)] font-semibold'
+              : 'border-transparent text-[var(--mp-color-neutral-gray600)] hover:text-[var(--mp-color-neutral-gray900)]'
+          }`}
+        >
+          <Zap className="w-4 h-4" />
+          <span>
+            Attack Transitions{' '}
+            {results?.events_summary?.total_candidate_events !== undefined
+              ? `(${results.events_summary.total_candidate_events})`
+              : ''}
+          </span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('observations')}
           className={`pb-3 px-1 border-b-2 transition-colors select-none flex items-center gap-1.5 ${
             activeTab === 'observations'
@@ -287,6 +308,15 @@ export function ResultsPage() {
             jobId={resolvedJobId}
             spatialAnalytics={results?.spatial_analytics}
             onContextUpdated={() => refetchResults()}
+          />
+        </div>
+      )}
+
+      {activeTab === 'transitions' && (
+        <div className="space-y-4">
+          <AttackTransitionsSection
+            jobId={resolvedJobId}
+            eventsSummary={results?.events_summary}
           />
         </div>
       )}

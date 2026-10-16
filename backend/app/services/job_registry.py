@@ -47,6 +47,7 @@ def get_job(job_id: str) -> Optional[JobRecord]:
                 output_video_path=str(out_dir / "annotated.mp4") if (out_dir / "annotated.mp4").exists() else None,
                 observations_path=str(out_dir / "observations.json"),
                 spatial_analytics_path=str(out_dir / "spatial_analytics.json") if (out_dir / "spatial_analytics.json").exists() else None,
+                events_path=str(out_dir / "attack_transitions.json") if (out_dir / "attack_transitions.json").exists() else None,
                 match_context=context,
             )
             _registry[job_id] = record

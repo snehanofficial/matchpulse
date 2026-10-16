@@ -99,10 +99,12 @@ export interface JobResultResponse {
   observations_url: string | null
   pitch_diagram_url?: string | null
   spatial_analytics_url?: string | null
+  events_url?: string | null
   summary: TrackingSummary | null
   metadata: VideoMetadata | null
   match_context?: MatchContextConfig | null
   spatial_analytics?: SpatialAnalyticsResult | null
+  events_summary?: EventDetectionSummary | null
 }
 
 export interface HealthResponse {
@@ -211,4 +213,102 @@ export interface SpatialAnalyticsResult {
   team_summaries: Record<string, TeamSpatialSummary>
   player_summaries: PlayerSpatialSummary[]
   ball_summary?: BallSpatialSummary | null
+}
+
+// ── Phase 4: Attack Transition Finder ────────────────────────────────────────
+
+export type EventType =
+  | 'candidate_control_change'
+  | 'rapid_forward_progression'
+  | 'attacking_third_entry'
+  | 'combined_attack_transition'
+
+export type ConfidenceLevel = 'low' | 'medium' | 'high'
+
+export interface ControlEstimate {
+  frame_index: number
+  timestamp_seconds: number
+  controlling_team: string
+  controlling_player_track_id?: number | null
+  confidence: number
+  ball_detected: boolean
+  ball_mapped: boolean
+  ball_distance_meters?: number | null
+  ball_distance_pixels?: number | null
+  is_ambiguous: boolean
+  candidate_player_track_ids: number[]
+  notes?: string
+}
+
+export interface TransitionEvidence {
+  ball_detected_count: number
+  ball_mapped_count: number
+  valid_ball_ratio: number
+  preceding_control_duration_seconds?: number | null
+  succeeding_control_duration_seconds?: number | null
+  preceding_team?: string | null
+  succeeding_team?: string | null
+  start_pitch_x?: number | null
+  end_pitch_x?: number | null
+  forward_progression_meters?: number | null
+  average_progression_speed_mps?: number | null
+  max_observed_speed_mps?: number | null
+  mapping_coverage_ratio: number
+  contributing_signals: string[]
+  warnings: string[]
+}
+
+export interface AttackTransitionEvent {
+  event_id: string
+  event_type: EventType
+  team: string
+  team_name?: string
+  start_seconds?: number
+  peak_seconds?: number
+  end_seconds?: number
+  start_timestamp?: number
+  peak_timestamp?: number
+  end_timestamp?: number
+  duration_seconds: number
+  start_frame: number
+  peak_frame: number
+  end_frame: number
+  confidence_score: number
+  confidence_level: ConfidenceLevel
+  mapping_quality?: string | null
+  control_before?: string | null
+  control_after?: string | null
+  forward_progression_meters?: number | null
+  evidence: TransitionEvidence
+  detection_method?: string
+  detection_notes?: string
+}
+
+export interface EventDetectionConfig {
+  max_control_distance_meters: number
+  max_control_distance_pixels: number
+  min_control_duration_seconds: number
+  rapid_progression_min_meters: number
+  rapid_progression_min_speed_mps: number
+  rapid_progression_max_time_window_seconds: number
+  event_merge_window_seconds: number
+  confidence_high_threshold: number
+  confidence_medium_threshold: number
+}
+
+export interface EventDetectionSummary {
+  job_id: string
+  total_events?: number
+  total_candidate_events?: number
+  events_by_type: Record<string, number>
+  events_by_team: Record<string, number>
+  events_by_confidence?: Record<string, number>
+  confidence_distribution?: Record<string, number>
+  usable_ball_frame_pct?: number
+  usable_ball_frame_ratio?: number
+  mapping_coverage_pct?: number
+  mapping_coverage_ratio?: number
+  average_event_duration_seconds?: number
+  events?: AttackTransitionEvent[]
+  notes?: string
 }

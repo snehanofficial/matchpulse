@@ -27,8 +27,11 @@ export function formatDurationShort(seconds: number | null | undefined): string 
   return `${mins}m ${secs}s`
 }
 
-export function formatNumber(num: number | null | undefined): string {
+export function formatNumber(num: number | null | undefined, decimals?: number): string {
   if (num === null || num === undefined || isNaN(num)) return '—'
+  if (decimals !== undefined) {
+    return num.toFixed(decimals)
+  }
   return new Intl.NumberFormat().format(num)
 }
 
