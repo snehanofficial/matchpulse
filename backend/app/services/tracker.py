@@ -30,9 +30,10 @@ class PlayerTracker:
         self,
         fps: float = 25.0,
         track_activation_threshold: float = 0.25,
-        lost_track_buffer: int = 30,
+        lost_track_buffer: int = 45,
         minimum_matching_threshold: float = 0.8,
         frame_rate: Optional[int] = None,
+        minimum_consecutive_frames: int = 2,
     ) -> None:
         import supervision as sv
 
@@ -41,8 +42,14 @@ class PlayerTracker:
             lost_track_buffer=lost_track_buffer,
             minimum_matching_threshold=minimum_matching_threshold,
             frame_rate=frame_rate or int(fps),
+            minimum_consecutive_frames=minimum_consecutive_frames,
         )
-        logger.info("PlayerTracker initialised (ByteTrack, fps=%.1f)", fps)
+        logger.info(
+            "PlayerTracker initialised (ByteTrack, fps=%.1f, min_consecutive=%d, lost_buffer=%d)",
+            fps,
+            minimum_consecutive_frames,
+            lost_track_buffer,
+        )
 
     def update(self, detections: "sv.Detections") -> "sv.Detections":
         """

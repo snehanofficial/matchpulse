@@ -12,6 +12,7 @@ Canonical Pitch Coordinate System:
 """
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import logging
 import math
@@ -116,10 +117,20 @@ def estimate_homography(
     if H is None or H.shape != (3, 3):
         return None, None, "OpenCV failed to solve for a valid 3x3 homography matrix."
 
+    # Check RANSAC inlier count when estimating with > 4 points
+    if mask is not None:
+        inliers_count = int(np.sum(mask))
+        if inliers_count < 4:
+            return None, None, f"Insufficient inliers: only {inliers_count} inliers found by RANSAC."
+
     # Numerical validity: check determinant and condition number
     det = np.linalg.det(H)
     if abs(det) < 1e-12 or np.isnan(det):
         return None, None, f"Singular homography matrix (det={det})."
+
+    cond = np.linalg.cond(H)
+    if cond > 1e8 or np.isnan(cond):
+        return None, None, f"Ill-conditioned homography matrix (cond={cond:.2e})."
 
     # Orient H such that correspondences have positive homogeneous divisor w
     src_h = np.column_stack([src, np.ones(len(src))])
@@ -136,12 +147,23 @@ def estimate_homography(
 
     proj_xy = proj_h[:, :2] / w
     errors = np.linalg.norm(proj_xy - dst, axis=1)
-    mean_error = float(np.mean(errors))
+    overall_error = float(np.mean(errors))
+
+    # If mask is available, check inlier consensus and compute mean error on inliers
+    if mask is not None and np.sum(mask) >= 4:
+        inlier_mask = mask.ravel() == 1
+        inlier_ratio = float(np.mean(inlier_mask))
+        if inlier_ratio < 0.85:
+            return None, overall_error, f"Poor landmark consensus: inlier ratio {inlier_ratio:.1%} is below 85%."
+        mean_error = float(np.mean(errors[inlier_mask]))
+    else:
+        mean_error = overall_error
 
     if mean_error > max_reproj_error:
         return None, mean_error, f"Reprojection error ({mean_error:.2f}m) exceeds threshold ({max_reproj_error}m)."
 
     return H, mean_error, None
+
 
 
 class PitchMapper:
@@ -390,12 +412,24 @@ def draw_pitch_diagram(
     width_px: int = 840,
     height_px: int = 544,
     show_labels: bool = True,
+    selected_frame: Optional[int] = None,
+    selected_timestamp: Optional[float] = None,
+    show_trails: bool = False,
+    trail_seconds: float = 2.0,
+    draw_mode: str = "current",  # "current", "trails", "heatmap"
 ) -> np.ndarray:
     """
     Render a 2D top-down pitch diagram showing mapped player anchors and ball.
     Scale: width_px / 105.0 meters horizontally, height_px / 68.0 meters vertically.
+
+    Temporal Consistency & Interpretability Rules:
+    - If multiple frames are present, plots only the single selected frame
+      (or the frame with maximum mapped players if none specified).
+    - Never overplots all historical video observations simultaneously.
+    - Historical trails are an optional separate layer, breaking across missing
+      observations, large distance jumps (> 8m), and never bridging different track IDs.
+    - Full-match historical movement can be rendered cleanly via draw_mode="heatmap".
     """
-    # Create dark green pitch background
     canvas = np.full((height_px, width_px, 3), (34, 110, 34), dtype=np.uint8)
 
     sx = width_px / PITCH_LENGTH_METERS
@@ -422,7 +456,6 @@ def draw_pitch_diagram(
     cv2.circle(canvas, (cx, cy), 4, white, -1)
 
     # Penalty areas (16.5m deep, 40.32m wide)
-    # Left penalty area
     pw_top = (PITCH_WIDTH_METERS - 40.32) / 2.0
     pw_bot = (PITCH_WIDTH_METERS + 40.32) / 2.0
     p1 = to_canvas(0.0, pw_top)
@@ -454,40 +487,182 @@ def draw_pitch_diagram(
         line_th,
     )
 
+    if not observations:
+        cv2.putText(
+            canvas,
+            "No Tracking Observations Available",
+            (width_px // 2 - 160, height_px // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (180, 180, 180),
+            1,
+            cv2.LINE_AA,
+        )
+        return canvas
+
+    # Normalize observations to dicts
+    norm_obs: List[Dict[str, Any]] = []
+    for obs in observations:
+        if isinstance(obs, TrackObservation):
+            norm_obs.append(obs.model_dump())
+        elif isinstance(obs, dict):
+            norm_obs.append(obs)
+
+    # Check distinct frames
+    frame_indices = sorted(list(set(o.get("frame_index", 0) for o in norm_obs)))
+    all_timestamps = {o.get("frame_index", 0): o.get("timestamp_seconds", 0.0) for o in norm_obs}
+
+    # Determine target frame
+    if selected_frame is not None:
+        target_frame = selected_frame
+    elif selected_timestamp is not None:
+        # Find frame closest to timestamp
+        target_frame = min(
+            frame_indices,
+            key=lambda f: abs(all_timestamps.get(f, 0.0) - selected_timestamp),
+        )
+    elif len(frame_indices) > 1:
+        # Multi-frame observation dataset: pick representative frame with most mapped players
+        mapped_by_frame: Dict[int, int] = defaultdict(int)
+        for o in norm_obs:
+            if o.get("mapping_status") == "mapped" and o.get("object_class") != "ball":
+                mapped_by_frame[o.get("frame_index", 0)] += 1
+        if mapped_by_frame:
+            mid = frame_indices[len(frame_indices) // 2]
+            target_frame = max(
+                mapped_by_frame.keys(),
+                key=lambda f: (mapped_by_frame[f], -abs(f - mid)),
+            )
+        else:
+            target_frame = frame_indices[0]
+    else:
+        target_frame = frame_indices[0]
+
+    target_ts = all_timestamps.get(target_frame, 0.0)
+
+    # ── Heatmap Mode ──────────────────────────────────────────────────────────
+    if draw_mode == "heatmap":
+        heat_grid = np.zeros((height_px, width_px), dtype=np.float32)
+        for o in norm_obs:
+            if o.get("mapping_status") == "mapped" and o.get("object_class") != "ball":
+                xm, ym = o.get("pitch_x"), o.get("pitch_y")
+                if xm is not None and ym is not None:
+                    px, py = to_canvas(float(xm), float(ym))
+                    if 0 <= px < width_px and 0 <= py < height_px:
+                        heat_grid[py, px] += 1.0
+
+        if np.max(heat_grid) > 0:
+            heat_blur = cv2.GaussianBlur(heat_grid, (31, 31), 0)
+            heat_norm = cv2.normalize(heat_blur, None, 0, 255, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
+            heat_color = cv2.applyColorMap(heat_norm, cv2.COLORMAP_JET)
+            # Blend onto pitch canvas where heat > 15
+            mask = heat_norm > 15
+            canvas[mask] = cv2.addWeighted(canvas, 0.45, heat_color, 0.55, 0)[mask]
+
+            cv2.putText(
+                canvas,
+                f"Full-Match Player Density Heatmap ({len(norm_obs)} obs)",
+                (14, 26),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.45,
+                (240, 240, 240),
+                1,
+                cv2.LINE_AA,
+            )
+            return canvas
+
     # Colors for teams (BGR)
     color_map = {
-        "team_a": (255, 20, 147),     # Pink
-        "team_b": (0, 191, 255),      # Blue
+        "team_a": (255, 20, 147),     # Deep Pink
+        "team_b": (0, 191, 255),      # Deep Sky Blue
         "referee": (0, 165, 255),     # Orange
         "unknown": (180, 180, 180),   # Grey
     }
 
-    # Plot mapped objects
-    for obs in observations:
-        if isinstance(obs, TrackObservation):
-            status = obs.mapping_status.value
-            xm = obs.pitch_x
-            ym = obs.pitch_y
-            obj_cls = obs.object_class.value
-            team = obs.team.value
-            tid = obs.track_id
+    # ── Historical Trails Layer (Optional, max trail_seconds) ──────────────────
+    if show_trails or draw_mode == "trails":
+        trail_min_ts = max(0.0, target_ts - trail_seconds)
+        # Group historical observations by track_id
+        tracks_hist: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+        for o in norm_obs:
+            tid = o.get("track_id")
+            ts = o.get("timestamp_seconds", 0.0)
+            if tid is not None and trail_min_ts <= ts <= target_ts:
+                if o.get("mapping_status") == "mapped":
+                    tracks_hist[int(tid)].append(o)
+
+        overlay = canvas.copy()
+        for tid, points in tracks_hist.items():
+            if len(points) < 2:
+                continue
+            points.sort(key=lambda x: x.get("timestamp_seconds", 0.0))
+            team = points[-1].get("team", "unknown")
+            color = color_map.get(team, color_map["unknown"])
+
+            for i in range(1, len(points)):
+                p_prev, p_curr = points[i - 1], points[i]
+                dt = p_curr.get("timestamp_seconds", 0.0) - p_prev.get("timestamp_seconds", 0.0)
+                # Break trail across large time gaps (> 0.5s)
+                if dt <= 0.0 or dt > 0.5:
+                    continue
+
+                x1, y1 = float(p_prev["pitch_x"]), float(p_prev["pitch_y"])
+                x2, y2 = float(p_curr["pitch_x"]), float(p_curr["pitch_y"])
+
+                # Break trail across impossible coordinate jumps (> 8.0 m)
+                if math.hypot(x2 - x1, y2 - y1) > 8.0:
+                    continue
+
+                pt1 = to_canvas(x1, y1)
+                pt2 = to_canvas(x2, y2)
+                if 0 <= pt1[0] < width_px and 0 <= pt1[1] < height_px and 0 <= pt2[0] < width_px and 0 <= pt2[1] < height_px:
+                    alpha = (i / len(points))
+                    thickness = max(1, int(round(1.5 * alpha)))
+                    cv2.line(overlay, pt1, pt2, color, thickness, cv2.LINE_AA)
+
+        canvas = cv2.addWeighted(overlay, 0.7, canvas, 0.3, 0)
+
+    # ── Current Positions at target_frame ─────────────────────────────────────
+    frame_obs = [o for o in norm_obs if o.get("frame_index") == target_frame]
+    # Deduplicate: at most ONE observation per track ID
+    seen_tracks: set = set()
+    deduped_frame_obs: List[Dict[str, Any]] = []
+    ball_candidate: Optional[Dict[str, Any]] = None
+
+    for obs in frame_obs:
+        obj_cls = obs.get("object_class", "player")
+        tid = obs.get("track_id")
+        if obj_cls == "ball":
+            if ball_candidate is None or obs.get("confidence", 0.0) > ball_candidate.get("confidence", 0.0):
+                ball_candidate = obs
+        elif tid is not None:
+            if tid not in seen_tracks:
+                seen_tracks.add(tid)
+                deduped_frame_obs.append(obs)
         else:
-            status = obs.get("mapping_status", "unmapped")
-            xm = obs.get("pitch_x")
-            ym = obs.get("pitch_y")
-            obj_cls = obs.get("object_class", "player")
-            team = obs.get("team", "unknown")
-            tid = obs.get("track_id")
+            deduped_frame_obs.append(obs)
+
+    if ball_candidate is not None:
+        deduped_frame_obs.append(ball_candidate)
+
+    # Plot markers
+    for obs in deduped_frame_obs:
+        status = obs.get("mapping_status", "unmapped")
+        xm = obs.get("pitch_x")
+        ym = obs.get("pitch_y")
+        obj_cls = obs.get("object_class", "player")
+        team = obs.get("team", "unknown")
+        tid = obs.get("track_id")
 
         if status != "mapped" or xm is None or ym is None:
             continue
 
-        px, py = to_canvas(xm, ym)
+        px, py = to_canvas(float(xm), float(ym))
         if not (0 <= px < width_px and 0 <= py < height_px):
             continue
 
         if obj_cls == "ball":
-            # Bright green circle for ball
+            # Bright neon green circle for ball
             cv2.circle(canvas, (px, py), 6, (57, 255, 20), -1)
             cv2.circle(canvas, (px, py), 7, (0, 0, 0), 1)
         else:
@@ -509,6 +684,19 @@ def draw_pitch_diagram(
                     1,
                     cv2.LINE_AA,
                 )
+
+    # Tactical info badge
+    time_str = f"t = {target_ts:.2f}s  (Frame {target_frame})"
+    cv2.putText(
+        canvas,
+        time_str,
+        (width_px - 170, height_px - 12),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.38,
+        (220, 220, 220),
+        1,
+        cv2.LINE_AA,
+    )
 
     return canvas
 

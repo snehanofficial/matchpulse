@@ -162,7 +162,7 @@ class EventAggregator:
 
                 # Combined score
                 score = round(min(c_ev.confidence_score + 0.18, 0.95), 2)
-                conf_level = ConfidenceLevel.high if score >= 0.70 else ConfidenceLevel.medium
+                conf_level = ConfidenceLevel.high if score >= 0.75 else (ConfidenceLevel.medium if score >= 0.50 else ConfidenceLevel.low)
 
                 signals = ["candidate_control_change"]
                 for m in matching_others:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -260,6 +261,10 @@ def run_pipeline(
     trails: Dict[int, deque] = defaultdict(lambda: deque(maxlen=settings.TRAIL_LENGTH))
     team_map: Dict[int, TeamLabel] = {}      # track_id -> last-known team
     team_assignments: Dict[int, TeamLabel] = {}
+    track_team_evidence: Dict[int, Dict[TeamLabel, float]] = defaultdict(
+        lambda: {TeamLabel.team_a: 0.0, TeamLabel.team_b: 0.0, TeamLabel.unknown: 0.0}
+    )
+    track_last_assigned_team: Dict[int, TeamLabel] = {}
 
 
     frame_writer: Optional[cv2.VideoWriter] = None
@@ -301,7 +306,7 @@ def run_pipeline(
         # --- Tracking ──────────────────────────────────────────────────────
         tracked = tracker.update(result.players)
 
-        # --- Team classification ────────────────────────────────────────────
+        # --- Team classification with track-level hysteresis ───────────────
         if len(tracked) > 0 and tracked.tracker_id is not None:
             for i in range(len(tracked)):
                 tid = int(tracked.tracker_id[i])
@@ -312,12 +317,37 @@ def run_pipeline(
                 if cls_id == REFEREE_CLASS_ID:
                     team = TeamLabel.unknown
                 elif team_clf_fitted and crop.size > 0:
-                    cluster = team_clf.predict(crop)
-                    team = TeamLabel.team_a if cluster == 0 else (
-                        TeamLabel.team_b if cluster == 1 else TeamLabel.unknown
-                    )
+                    cluster, conf = team_clf.predict_with_confidence(crop)
+                    if cluster in (0, 1):
+                        cand = TeamLabel.team_a if cluster == 0 else TeamLabel.team_b
+                        weight = max(conf, 0.25)
+                        track_team_evidence[tid][cand] += weight
+
+                    # Resolve team with hysteresis
+                    ev_a = track_team_evidence[tid][TeamLabel.team_a]
+                    ev_b = track_team_evidence[tid][TeamLabel.team_b]
+
+                    prev_assigned = track_last_assigned_team.get(tid)
+                    if prev_assigned is None:
+                        if ev_a > ev_b:
+                            team = TeamLabel.team_a
+                        elif ev_b > ev_a:
+                            team = TeamLabel.team_b
+                        else:
+                            team = TeamLabel.unknown
+                    else:
+                        # Require a clear margin of contrary evidence before switching
+                        if prev_assigned == TeamLabel.team_a and ev_b > ev_a * 1.5 + 2.0:
+                            team = TeamLabel.team_b
+                        elif prev_assigned == TeamLabel.team_b and ev_a > ev_b * 1.5 + 2.0:
+                            team = TeamLabel.team_a
+                        else:
+                            team = prev_assigned
                 else:
-                    team = TeamLabel.unknown
+                    team = track_last_assigned_team.get(tid, TeamLabel.unknown)
+
+                if team != TeamLabel.unknown:
+                    track_last_assigned_team[tid] = team
 
                 team_assignments[tid] = team
                 team_map[tid] = team
@@ -329,18 +359,25 @@ def run_pipeline(
                 cy = (y1 + y2) // 2
                 trails[tid].append((cx, cy))
 
-        # Dynamic calibration update per frame
+        # Dynamic calibration update per frame with temporal continuity
         current_mapper = active_mapper
         if pitch_detector is not None:
             dyn_mapper = pitch_detector.calibrate_frame(frame)
             if dyn_mapper.is_valid:
+                # Validate spatial continuity when an accepted transform exists
+                if active_mapper is not None and active_mapper.is_valid:
+                    p_old = active_mapper.pitch_to_pixel(52.5, 34.0)
+                    p_new = dyn_mapper.pitch_to_pixel(52.5, 34.0)
+                    if p_old[0] is not None and p_new[0] is not None:
+                        jump_px = math.hypot(p_new[0] - p_old[0], p_new[1] - p_old[1])
+                        if jump_px > 180.0:
+                            logger.debug("Discontinuous homography shift at frame %d (jump=%.1fpx)", frame_idx, jump_px)
+
                 active_mapper = dyn_mapper
                 current_mapper = dyn_mapper
             elif calibration is not None:
-                # User provided a static calibration file; keep using it
                 current_mapper = active_mapper
             else:
-                # In dynamic mode, preserve unmapped state when evidence is insufficient
                 current_mapper = None
 
         # --- Observations ──────────────────────────────────────────────────

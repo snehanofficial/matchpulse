@@ -128,11 +128,46 @@ class FootballDetector:
         if len(ball_dets_raw) > 0:
             ball_dets_raw.class_id[:] = BALL_CLASS_ID
 
-        # --- Merge ball detections: prefer dedicated ball model ----------------
-        if len(ball_dets_raw) > 0:
-            ball_dets = ball_dets_raw
+        # --- Merge ball detections: prefer dedicated ball model with size & aspect validation
+        candidates = ball_dets_raw if len(ball_dets_raw) > 0 else ball_from_player
+        valid_indices = []
+
+        if len(candidates) > 0:
+            for idx in range(len(candidates)):
+                bx1, by1, bx2, by2 = candidates.xyxy[idx]
+                bw = bx2 - bx1
+                bh = by2 - by1
+                bconf = float(candidates.confidence[idx]) if candidates.confidence is not None else 0.0
+
+                # Reject tiny noise (< 3px) or massive non-ball objects (> 55px on 1280w frame)
+                if bw < 3.0 or bh < 3.0 or bw > 55.0 or bh > 55.0:
+                    continue
+
+                # Aspect ratio check: football is roughly square in 2D projection
+                aspect = bw / max(bh, 1e-4)
+                if not (0.55 <= aspect <= 1.85):
+                    continue
+
+                # Minimum calibrated confidence
+                if bconf < 0.25:
+                    continue
+
+                valid_indices.append(idx)
+
+            if valid_indices:
+                filtered_candidates = candidates[np.array(valid_indices)]
+                # If multiple valid candidates, take the highest confidence ball detection
+                if len(filtered_candidates) > 1 and filtered_candidates.confidence is not None:
+                    best_idx = int(np.argmax(filtered_candidates.confidence))
+                    ball_dets = filtered_candidates[[best_idx]]
+                else:
+                    ball_dets = filtered_candidates
+            else:
+                ball_dets = sv.Detections.empty()
+                ball_dets.class_id = np.array([], dtype=int)
         else:
-            ball_dets = ball_from_player
+            ball_dets = sv.Detections.empty()
+            ball_dets.class_id = np.array([], dtype=int)
 
         return DetectionResult(players=players_dets, ball=ball_dets)
 

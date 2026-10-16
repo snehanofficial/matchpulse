@@ -43,6 +43,16 @@ from app.services.spatial_analytics import (
 logger = logging.getLogger(__name__)
 
 
+def score_to_confidence_level(score: float) -> ConfidenceLevel:
+    """Map numeric confidence score to ConfidenceLevel enum with >= 0.75 as high."""
+    if score >= 0.75:
+        return ConfidenceLevel.high
+    elif score >= 0.50:
+        return ConfidenceLevel.medium
+    else:
+        return ConfidenceLevel.low
+
+
 class TransitionDetector:
     """
     Deterministic detector of candidate attacking transitions.
@@ -176,13 +186,7 @@ class TransitionDetector:
                 contributing.append("high_temporal_persistence")
 
             final_score = round(max(0.1, min(score, 0.90)), 2)
-            conf_level = (
-                ConfidenceLevel.high
-                if final_score >= 0.70
-                else ConfidenceLevel.medium
-                if final_score >= 0.50
-                else ConfidenceLevel.low
-            )
+            conf_level = score_to_confidence_level(final_score)
 
             # Evidenced new controlling team
             gaining_team = t2
@@ -322,13 +326,7 @@ class TransitionDetector:
                     contributing.append("high_progression_speed")
 
                 final_score = round(min(score, 0.88), 2)
-                conf_level = (
-                    ConfidenceLevel.high
-                    if final_score >= 0.70
-                    else ConfidenceLevel.medium
-                    if final_score >= 0.50
-                    else ConfidenceLevel.low
-                )
+                conf_level = score_to_confidence_level(final_score)
 
                 f_peak = (f_s + f_e) // 2
                 t_peak = (t_start + t_end) / 2.0

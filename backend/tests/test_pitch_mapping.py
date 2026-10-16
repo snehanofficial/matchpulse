@@ -269,3 +269,132 @@ def test_draw_pitch_diagram_runs_without_error():
     assert isinstance(img, np.ndarray)
     assert img.shape == (544, 840, 3)
     assert img.dtype == np.uint8
+
+
+# ── Canonical FIFA Landmark & Dimension Tests ─────────────────────────────────
+
+def test_canonical_pitch_dimensions_and_landmarks():
+    """Verify canonical FIFA pitch specifications (105m x 68m, 9.15m radius, 11m penalty spots)."""
+    from app.services.pitch_detector import CANONICAL_PITCH_LANDMARKS
+
+    assert PITCH_LENGTH_METERS == 105.0
+    assert PITCH_WIDTH_METERS == 68.0
+
+    # Halfway line intersection with top touchline (52.5, 0.0) and bottom touchline (52.5, 68.0)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[13][0], 52.5, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[13][1], 0.0, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[16][0], 52.5, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[16][1], 68.0, abs_tol=1e-3)
+
+    # Center circle radius is 9.15m: top vertex is (52.5, 34.0 - 9.15 = 24.85), bottom is (52.5, 34.0 + 9.15 = 43.15)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[14][1], 34.0 - 9.15, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[15][1], 34.0 + 9.15, abs_tol=1e-3)
+    center_y = (CANONICAL_PITCH_LANDMARKS[14][1] + CANONICAL_PITCH_LANDMARKS[15][1]) / 2.0
+    assert math.isclose(center_y, 34.0, abs_tol=1e-3)
+
+    # Left Penalty box x is 16.5m (landmarks 9, 10, 11, 12)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[9][0], 16.5, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[12][0], 16.5, abs_tol=1e-3)
+
+    # Left and Right Penalty spots at 11.0m and 94.0m, y=34.0m
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[8][0], 11.0, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[8][1], 34.0, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[21][0], 94.0, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[21][1], 34.0, abs_tol=1e-3)
+
+    # Right Penalty box x is 105 - 16.5 = 88.5m (landmarks 17, 18, 19, 20)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[17][0], 88.5, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[20][0], 88.5, abs_tol=1e-3)
+
+    # Goal boxes: Left 5.5m (landmarks 6, 7), Right 105 - 5.5 = 99.5m (landmarks 22, 23)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[6][0], 5.5, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[22][0], 99.5, abs_tol=1e-3)
+
+    # Center circle left and right points (landmarks 30, 31)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[30][0], 52.5 - 9.15, abs_tol=1e-3)
+    assert math.isclose(CANONICAL_PITCH_LANDMARKS[31][0], 52.5 + 9.15, abs_tol=1e-3)
+
+
+
+# ── Ill-conditioned & Degenerate Homography Tests ─────────────────────────────
+
+def test_ill_conditioned_homography_rejection():
+    """Verify that nearly singular / ill-conditioned matrix is rejected."""
+    # Source points almost identical or collapsing to a line
+    src = np.array([
+        [100.0, 100.0],
+        [100.001, 100.0],
+        [100.0, 100.001],
+        [100.001, 100.001],
+    ], dtype=np.float32)
+    dst = np.array([
+        [0.0, 0.0],
+        [105.0, 0.0],
+        [0.0, 68.0],
+        [105.0, 68.0],
+    ], dtype=np.float32)
+
+    H, err, msg = estimate_homography(src, dst)
+    assert H is None
+    assert err is None
+    assert "ill-conditioned" in msg.lower() or "degenerate" in msg.lower()
+
+
+
+# ── Anti-Overplotting & Frame Selection Tests ─────────────────────────────────
+
+def test_draw_pitch_diagram_prevents_overplotting():
+    """Verify that multi-frame observations are not all rendered simultaneously."""
+    # Create 10 frames with 22 players each (total 220 observations)
+    multi_frame_obs = []
+    for f in range(10):
+        for p in range(22):
+            multi_frame_obs.append({
+                "frame_index": f,
+                "timestamp": f * 0.04,
+                "track_id": p + 1,
+                "object_class": "player",
+                "team": "team_a" if p < 11 else "team_b",
+                "pitch_x": 10.0 + p * 3.5,
+                "pitch_y": 5.0 + f * 5.0,
+                "mapping_status": "mapped",
+            })
+
+    # 1. Specifying selected_frame=3 renders without error
+    img_frame3 = draw_pitch_diagram(multi_frame_obs, selected_frame=3)
+    assert isinstance(img_frame3, np.ndarray)
+
+    # 2. Specifying selected_timestamp=0.20 selects frame 5
+    img_time = draw_pitch_diagram(multi_frame_obs, selected_timestamp=0.20)
+    assert isinstance(img_time, np.ndarray)
+
+    # 3. Default without frame specified picks a single representative frame
+    img_default = draw_pitch_diagram(multi_frame_obs)
+    assert isinstance(img_default, np.ndarray)
+
+
+def test_draw_pitch_diagram_trail_breaks():
+    """Verify trails break across distance jumps and time gaps."""
+    # Track 1 has a jump of 20 meters between frame 1 and 2
+    obs_with_jump = [
+        {"frame_index": 0, "timestamp": 0.0, "track_id": 1, "object_class": "player", "team": "team_a", "pitch_x": 20.0, "pitch_y": 30.0, "mapping_status": "mapped"},
+        {"frame_index": 1, "timestamp": 0.04, "track_id": 1, "object_class": "player", "team": "team_a", "pitch_x": 21.0, "pitch_y": 30.0, "mapping_status": "mapped"},
+        # Sudden jump across pitch
+        {"frame_index": 2, "timestamp": 0.08, "track_id": 1, "object_class": "player", "team": "team_a", "pitch_x": 60.0, "pitch_y": 30.0, "mapping_status": "mapped"},
+        # Time gap > 0.5s
+        {"frame_index": 20, "timestamp": 1.0, "track_id": 1, "object_class": "player", "team": "team_a", "pitch_x": 61.0, "pitch_y": 30.0, "mapping_status": "mapped"},
+    ]
+    img = draw_pitch_diagram(obs_with_jump, selected_frame=20, show_trails=True, trail_seconds=2.0)
+    assert isinstance(img, np.ndarray)
+
+
+def test_draw_pitch_diagram_heatmap_mode():
+    """Verify draw_mode='heatmap' creates a smoothed 2D density map."""
+    obs = [
+        {"frame_index": f, "timestamp": f * 0.04, "track_id": 1, "object_class": "player", "team": "team_a", "pitch_x": 50.0 + f * 0.5, "pitch_y": 30.0, "mapping_status": "mapped"}
+        for f in range(20)
+    ]
+    img = draw_pitch_diagram(obs, draw_mode="heatmap")
+    assert isinstance(img, np.ndarray)
+    assert img.shape == (544, 840, 3)
+

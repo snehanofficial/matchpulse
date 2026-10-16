@@ -440,16 +440,53 @@ async def get_observations(job_id: str):
 
 
 @router.get("/{job_id}/pitch-diagram")
-async def get_pitch_diagram(job_id: str):
+async def get_pitch_diagram(
+    job_id: str,
+    frame_index: Optional[int] = None,
+    timestamp: Optional[float] = None,
+    show_trails: bool = False,
+    trail_seconds: float = 2.0,
+    draw_mode: str = "current",
+):
+    import cv2
+    from fastapi import Response
+    from app.services.pitch_mapper import draw_pitch_diagram
+
     record = job_registry.get_job(job_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Job not found.")
     if record.status != JobStatus.completed:
         raise HTTPException(status_code=409, detail="Job not completed.")
 
-    diagram_path = settings.OUTPUT_DIR / job_id / "pitch_diagram.png"
+    output_dir = settings.OUTPUT_DIR / job_id
+    obs_file = output_dir / "observations.json"
+
+    # If dynamic query parameters were provided and observations exist, render on the fly
+    if (frame_index is not None or timestamp is not None or show_trails or draw_mode != "current") and obs_file.exists():
+        try:
+            obs_data = json.loads(obs_file.read_text(encoding="utf-8"))
+            diagram = draw_pitch_diagram(
+                obs_data,
+                selected_frame=frame_index,
+                selected_timestamp=timestamp,
+                show_trails=show_trails,
+                trail_seconds=trail_seconds,
+                draw_mode=draw_mode,
+            )
+            ret, buf = cv2.imencode(".png", diagram)
+            if ret:
+                return Response(content=buf.tobytes(), media_type="image/png")
+        except Exception as e:
+            logger.warning("Dynamic pitch diagram rendering error: %s", e)
+
+    diagram_path = output_dir / "pitch_diagram.png"
     if not diagram_path.exists():
-        raise HTTPException(status_code=404, detail="Pitch diagram not available.")
+        if obs_file.exists():
+            obs_data = json.loads(obs_file.read_text(encoding="utf-8"))
+            diagram = draw_pitch_diagram(obs_data)
+            cv2.imwrite(str(diagram_path), diagram)
+        else:
+            raise HTTPException(status_code=404, detail="Pitch diagram not available.")
 
     base = settings.OUTPUT_DIR.resolve()
     if not str(diagram_path.resolve()).startswith(str(base)):
