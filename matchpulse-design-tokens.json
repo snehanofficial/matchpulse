@@ -1,0 +1,447 @@
+{
+  "$schema": "https://design-tokens.github.io/community-group/format/",
+  "name": "MatchPulse Design Tokens",
+  "description": "Neutral, evidence-first football video analysis dashboard. White and gray surfaces, restrained green product accent, clear team identifiers. No gradients, AI sparkles, random colors, or dark purple.",
+  "version": "1.0.0",
+  "color": {
+    "brand": {
+      "primary": {
+        "value": "#15803D",
+        "type": "color",
+        "description": "Primary action and selected state"
+      },
+      "primaryHover": {
+        "value": "#166534",
+        "type": "color",
+        "description": "Hover state for primary actions"
+      },
+      "primaryActive": {
+        "value": "#14532D",
+        "type": "color",
+        "description": "Pressed state for primary actions"
+      },
+      "primarySubtle": {
+        "value": "#F0FDF4",
+        "type": "color",
+        "description": "Subtle green selection surface"
+      }
+    },
+    "neutral": {
+      "white": {
+        "value": "#FFFFFF",
+        "type": "color"
+      },
+      "gray50": {
+        "value": "#F9FAFB",
+        "type": "color"
+      },
+      "gray100": {
+        "value": "#F3F4F6",
+        "type": "color"
+      },
+      "gray200": {
+        "value": "#E5E7EB",
+        "type": "color"
+      },
+      "gray300": {
+        "value": "#D1D5DB",
+        "type": "color"
+      },
+      "gray400": {
+        "value": "#9CA3AF",
+        "type": "color"
+      },
+      "gray500": {
+        "value": "#6B7280",
+        "type": "color"
+      },
+      "gray600": {
+        "value": "#4B5563",
+        "type": "color"
+      },
+      "gray700": {
+        "value": "#374151",
+        "type": "color"
+      },
+      "gray800": {
+        "value": "#1F2937",
+        "type": "color"
+      },
+      "gray900": {
+        "value": "#111827",
+        "type": "color"
+      }
+    },
+    "semantic": {
+      "success": {
+        "value": "#16A34A",
+        "type": "color"
+      },
+      "warning": {
+        "value": "#F59E0B",
+        "type": "color"
+      },
+      "error": {
+        "value": "#DC2626",
+        "type": "color"
+      },
+      "info": {
+        "value": "#2563EB",
+        "type": "color"
+      }
+    },
+    "match": {
+      "teamA": {
+        "value": "#2563EB",
+        "type": "color",
+        "description": "Team A visual identity in match overlays; always pair with a text label"
+      },
+      "teamB": {
+        "value": "#DC2626",
+        "type": "color",
+        "description": "Team B visual identity in match overlays; always pair with a text label"
+      },
+      "ball": {
+        "value": "#F59E0B",
+        "type": "color",
+        "description": "Ball marker; use an outline or label where contrast is poor"
+      },
+      "playerTrail": {
+        "value": "#15803D",
+        "type": "color",
+        "description": "Movement trail when not encoding team identity"
+      }
+    }
+  },
+  "typography": {
+    "fontFamily": {
+      "sans": {
+        "value": "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif",
+        "type": "fontFamily"
+      },
+      "mono": {
+        "value": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        "type": "fontFamily"
+      }
+    },
+    "fontSize": {
+      "xs": {
+        "value": "12px",
+        "type": "dimension"
+      },
+      "sm": {
+        "value": "14px",
+        "type": "dimension"
+      },
+      "md": {
+        "value": "16px",
+        "type": "dimension"
+      },
+      "lg": {
+        "value": "18px",
+        "type": "dimension"
+      },
+      "xl": {
+        "value": "20px",
+        "type": "dimension"
+      },
+      "2xl": {
+        "value": "24px",
+        "type": "dimension"
+      },
+      "3xl": {
+        "value": "32px",
+        "type": "dimension"
+      }
+    },
+    "fontWeight": {
+      "regular": {
+        "value": 400,
+        "type": "fontWeight"
+      },
+      "medium": {
+        "value": 500,
+        "type": "fontWeight"
+      },
+      "semibold": {
+        "value": 600,
+        "type": "fontWeight"
+      },
+      "bold": {
+        "value": 700,
+        "type": "fontWeight"
+      }
+    },
+    "lineHeight": {
+      "tight": {
+        "value": 1.25,
+        "type": "number"
+      },
+      "normal": {
+        "value": 1.4286,
+        "type": "number"
+      },
+      "relaxed": {
+        "value": 1.6,
+        "type": "number"
+      }
+    },
+    "textStyles": {
+      "pageTitle": {
+        "fontSize": "{typography.fontSize.3xl}",
+        "lineHeight": 1.25,
+        "fontWeight": "{typography.fontWeight.bold}"
+      },
+      "sectionTitle": {
+        "fontSize": "{typography.fontSize.2xl}",
+        "lineHeight": 1.3333,
+        "fontWeight": "{typography.fontWeight.semibold}"
+      },
+      "cardTitle": {
+        "fontSize": "{typography.fontSize.xl}",
+        "lineHeight": 1.4,
+        "fontWeight": "{typography.fontWeight.semibold}"
+      },
+      "body": {
+        "fontSize": "{typography.fontSize.sm}",
+        "lineHeight": 1.4286,
+        "fontWeight": "{typography.fontWeight.regular}"
+      },
+      "caption": {
+        "fontSize": "{typography.fontSize.xs}",
+        "lineHeight": 1.3333,
+        "fontWeight": "{typography.fontWeight.regular}"
+      }
+    }
+  },
+  "spacing": {
+    "0": {
+      "value": "0px",
+      "type": "dimension"
+    },
+    "1": {
+      "value": "4px",
+      "type": "dimension"
+    },
+    "2": {
+      "value": "8px",
+      "type": "dimension"
+    },
+    "3": {
+      "value": "12px",
+      "type": "dimension"
+    },
+    "4": {
+      "value": "16px",
+      "type": "dimension"
+    },
+    "6": {
+      "value": "24px",
+      "type": "dimension"
+    },
+    "8": {
+      "value": "32px",
+      "type": "dimension"
+    },
+    "12": {
+      "value": "48px",
+      "type": "dimension"
+    },
+    "16": {
+      "value": "64px",
+      "type": "dimension"
+    }
+  },
+  "radius": {
+    "none": {
+      "value": "0px",
+      "type": "dimension"
+    },
+    "sm": {
+      "value": "4px",
+      "type": "dimension"
+    },
+    "control": {
+      "value": "8px",
+      "type": "dimension"
+    },
+    "card": {
+      "value": "12px",
+      "type": "dimension"
+    },
+    "panel": {
+      "value": "16px",
+      "type": "dimension"
+    },
+    "pill": {
+      "value": "9999px",
+      "type": "dimension"
+    }
+  },
+  "border": {
+    "width": {
+      "thin": {
+        "value": "1px",
+        "type": "dimension"
+      },
+      "medium": {
+        "value": "2px",
+        "type": "dimension"
+      }
+    },
+    "style": {
+      "default": {
+        "value": "solid",
+        "type": "other"
+      }
+    },
+    "color": {
+      "default": {
+        "value": "{color.neutral.gray200}",
+        "type": "color"
+      },
+      "strong": {
+        "value": "{color.neutral.gray300}",
+        "type": "color"
+      }
+    }
+  },
+  "shadow": {
+    "none": {
+      "value": "none",
+      "type": "shadow"
+    },
+    "card": {
+      "value": "0 1px 2px rgba(17, 24, 39, 0.04)",
+      "type": "shadow"
+    }
+  },
+  "motion": {
+    "duration": {
+      "instant": {
+        "value": "0ms",
+        "type": "duration"
+      },
+      "fast": {
+        "value": "100ms",
+        "type": "duration"
+      },
+      "normal": {
+        "value": "160ms",
+        "type": "duration"
+      }
+    },
+    "easing": {
+      "standard": {
+        "value": "ease-out",
+        "type": "cubicBezier"
+      }
+    },
+    "reducedMotion": {
+      "value": "Respect prefers-reduced-motion; avoid decorative motion.",
+      "type": "other"
+    }
+  },
+  "layout": {
+    "sidebarWidth": {
+      "value": "248px",
+      "type": "dimension"
+    },
+    "contentMaxWidth": {
+      "value": "1440px",
+      "type": "dimension"
+    },
+    "pageGutter": {
+      "value": "32px",
+      "type": "dimension"
+    },
+    "sectionGap": {
+      "value": "24px",
+      "type": "dimension"
+    },
+    "cardPadding": {
+      "value": "20px",
+      "type": "dimension"
+    }
+  },
+  "component": {
+    "button": {
+      "height": {
+        "value": "40px",
+        "type": "dimension"
+      },
+      "paddingX": {
+        "value": "16px",
+        "type": "dimension"
+      },
+      "radius": {
+        "value": "{radius.control}",
+        "type": "dimension"
+      }
+    },
+    "input": {
+      "height": {
+        "value": "40px",
+        "type": "dimension"
+      },
+      "paddingX": {
+        "value": "12px",
+        "type": "dimension"
+      },
+      "radius": {
+        "value": "{radius.control}",
+        "type": "dimension"
+      }
+    },
+    "card": {
+      "radius": {
+        "value": "{radius.card}",
+        "type": "dimension"
+      },
+      "padding": {
+        "value": "{layout.cardPadding}",
+        "type": "dimension"
+      },
+      "border": {
+        "value": "{border.width.thin} solid {border.color.default}",
+        "type": "border"
+      }
+    },
+    "badge": {
+      "radius": {
+        "value": "{radius.pill}",
+        "type": "dimension"
+      },
+      "paddingX": {
+        "value": "8px",
+        "type": "dimension"
+      },
+      "paddingY": {
+        "value": "4px",
+        "type": "dimension"
+      }
+    }
+  },
+  "accessibility": {
+    "minimumBodyFontSize": {
+      "value": "14px",
+      "type": "dimension"
+    },
+    "focusRing": {
+      "value": "0 0 0 3px rgba(21, 128, 61, 0.28)",
+      "type": "shadow"
+    },
+    "focusOffset": {
+      "value": "2px",
+      "type": "dimension"
+    },
+    "colorNotOnlySignal": {
+      "value": "Always pair team/status colors with text labels, icons, or patterns.",
+      "type": "other"
+    },
+    "contrastTarget": {
+      "value": "WCAG 2.2 AA",
+      "type": "other"
+    }
+  }
+}
