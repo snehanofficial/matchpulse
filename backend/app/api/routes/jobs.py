@@ -1,0 +1,299 @@
+"""
+Job API routes:
+  POST /api/jobs            — upload video, create and queue job
+  GET  /api/jobs/{job_id}   — poll job status
+  GET  /api/jobs/{job_id}/results — fetch results when complete
+  GET  /api/jobs/{job_id}/video   — stream annotated video
+  GET  /api/jobs/{job_id}/observations — download tracking JSON
+"""
+from __future__ import annotations
+
+import json
+import logging
+import mimetypes
+import uuid
+from pathlib import Path
+
+from anyio import to_thread
+from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+
+from app.core.config import settings
+from app.schemas.tracking import (
+    JobCreateResponse,
+    JobResultResponse,
+    JobStatus,
+    JobStatusResponse,
+    TrackingSummary,
+)
+from app.services import job_registry
+from app.services.video_io import VideoValidationError, validate_and_get_metadata
+from app.services.tracking_pipeline import run_pipeline
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _safe_filename(original: str) -> str:
+    """Generate a server-side filename that is safe and unique."""
+    suffix = Path(original).suffix.lower()
+    return f"{uuid.uuid4().hex}{suffix}"
+
+
+def _assert_allowed_extension(filename: str) -> None:
+    suffix = Path(filename).suffix.lower()
+    if suffix not in settings.ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported file type '{suffix}'. "
+                   f"Allowed: {sorted(settings.ALLOWED_EXTENSIONS)}",
+        )
+
+
+def _resolve_output_path(job_id: str, filename: str) -> Path:
+    """
+    Resolve an output file path inside OUTPUT_DIR.
+    Guards against path traversal by checking the resolved path.
+    """
+    base = settings.OUTPUT_DIR.resolve()
+    target = (base / job_id / filename).resolve()
+    if not str(target).startswith(str(base)):
+        raise HTTPException(status_code=400, detail="Invalid path.")
+    return target
+
+
+# ── Background processing ─────────────────────────────────────────────────────
+
+def _run_job_background(job_id: str, upload_path: Path) -> None:
+    """Called in a background thread via FastAPI BackgroundTasks."""
+    from app.schemas.tracking import JobStatus
+
+    record = job_registry.get_job(job_id)
+    if record is None:
+        return
+
+    job_registry.set_status(job_id, JobStatus.processing)
+    record.status = JobStatus.processing
+
+    output_dir = settings.OUTPUT_DIR / job_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_video = output_dir / "annotated.mp4"
+    observations_file = output_dir / "observations.json"
+
+    def _cb(pct: int, stage: str) -> None:
+        job_registry.update_job(job_id, progress=pct, stage=stage)
+
+    try:
+        summary = run_pipeline(
+            video_path=upload_path,
+            output_video_path=output_video,
+            observations_path=observations_file,
+            job=record,
+            progress_cb=_cb,
+        )
+        job_registry.update_job(
+            job_id,
+            status=JobStatus.completed,
+            stage="completed",
+            progress=100,
+            output_video_path=str(output_video),
+            observations_path=str(observations_file),
+        )
+        logger.info("Job %s completed: %s", job_id, summary)
+    except Exception as exc:
+        logger.exception("Job %s failed: %s", job_id, exc)
+        job_registry.update_job(
+            job_id,
+            status=JobStatus.failed,
+            stage="failed",
+            error=str(exc),
+        )
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@router.post("", response_model=JobCreateResponse, status_code=202)
+async def create_job(
+    file: UploadFile,
+    background_tasks: BackgroundTasks,
+) -> JobCreateResponse:
+    """
+    Accept a video upload, validate it, persist it, and start processing.
+    """
+    settings.ensure_dirs()
+
+    if file.filename is None:
+        raise HTTPException(status_code=400, detail="Filename missing.")
+
+    _assert_allowed_extension(file.filename)
+
+    safe_name = _safe_filename(file.filename)
+    upload_path = settings.UPLOAD_DIR / safe_name
+
+    # Stream to disk — avoid loading the whole file into memory
+    chunk_size = 1024 * 1024  # 1 MB
+    written = 0
+    too_large = False
+    with upload_path.open("wb") as fp:
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > settings.MAX_UPLOAD_BYTES:
+                too_large = True
+                break
+            fp.write(chunk)
+
+    if too_large:
+        upload_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds maximum allowed size "
+                   f"({settings.MAX_UPLOAD_BYTES // 1_000_000} MB).",
+        )
+
+    # Validate the file is a real, readable video (not just a renamed extension)
+    try:
+        # Run blocking I/O in a thread to avoid blocking the event loop
+        await to_thread.run_sync(lambda: validate_and_get_metadata(upload_path))
+    except VideoValidationError as exc:
+        upload_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    record = job_registry.create_job()
+    job_registry.update_job(record.job_id, upload_path=str(upload_path))
+
+    # Start background thread (not async — this is CPU/GPU intensive blocking work)
+    background_tasks.add_task(_run_job_background, record.job_id, upload_path)
+
+    return JobCreateResponse(job_id=record.job_id, status=JobStatus.queued)
+
+
+@router.get("/{job_id}", response_model=JobStatusResponse)
+async def get_job_status(job_id: str) -> JobStatusResponse:
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return JobStatusResponse(
+        job_id=record.job_id,
+        status=record.status,
+        progress=record.progress,
+        stage=record.stage,
+        error=record.error,
+    )
+
+
+@router.get("/{job_id}/results", response_model=JobResultResponse)
+async def get_job_results(job_id: str) -> JobResultResponse:
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    if record.status != JobStatus.completed:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job is {record.status.value}, not completed.",
+        )
+
+    # Load observations to build summary
+    summary = None
+    metadata = None
+    if record.observations_path:
+        obs_path = Path(record.observations_path)
+        if obs_path.exists():
+            with obs_path.open() as f:
+                obs = json.load(f)
+
+            frames = sorted({o["frame_index"] for o in obs})
+            player_tracks = {
+                o["track_id"] for o in obs
+                if o["track_id"] is not None
+            }
+            ball_frames = {
+                o["frame_index"] for o in obs
+                if o["object_class"] == "ball"
+            }
+            team_a = sum(1 for o in obs if o["team"] == "team_a" and o["track_id"] is not None)
+            team_b = sum(1 for o in obs if o["team"] == "team_b" and o["track_id"] is not None)
+            unknown = sum(1 for o in obs if o["team"] == "unknown" and o["track_id"] is not None)
+
+            max_ts = max((o["timestamp_seconds"] for o in obs), default=None)
+            summary = TrackingSummary(
+                frames_processed=len(frames),
+                duration_seconds=max_ts,
+                total_observations=len(obs),
+                player_tracks=len(player_tracks),
+                ball_detected_frames=len(ball_frames),
+                team_a_player_count=team_a,
+                team_b_player_count=team_b,
+                unknown_team_count=unknown,
+            )
+
+    if record.upload_path:
+        try:
+            from app.services.video_io import validate_and_get_metadata
+            meta = await to_thread.run_sync(
+                lambda: validate_and_get_metadata(Path(record.upload_path))
+            )
+            metadata = meta
+        except Exception:
+            pass
+
+    video_url = f"/api/jobs/{job_id}/video" if record.output_video_path else None
+    obs_url = f"/api/jobs/{job_id}/observations" if record.observations_path else None
+
+    return JobResultResponse(
+        job_id=job_id,
+        video_url=video_url,
+        observations_url=obs_url,
+        summary=summary,
+        metadata=metadata,
+    )
+
+
+@router.get("/{job_id}/video")
+async def get_annotated_video(job_id: str):
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.status != JobStatus.completed or not record.output_video_path:
+        raise HTTPException(status_code=409, detail="Video not ready.")
+
+    video_path = Path(record.output_video_path)
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Output video missing.")
+
+    # Guard against path traversal
+    base = settings.OUTPUT_DIR.resolve()
+    if not str(video_path.resolve()).startswith(str(base)):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    return FileResponse(
+        path=str(video_path),
+        media_type="video/mp4",
+        filename="annotated.mp4",
+    )
+
+
+@router.get("/{job_id}/observations")
+async def get_observations(job_id: str):
+    record = job_registry.get_job(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if record.status != JobStatus.completed or not record.observations_path:
+        raise HTTPException(status_code=409, detail="Observations not ready.")
+
+    obs_path = Path(record.observations_path)
+    if not obs_path.exists():
+        raise HTTPException(status_code=404, detail="Observations file missing.")
+
+    base = settings.OUTPUT_DIR.resolve()
+    if not str(obs_path.resolve()).startswith(str(base)):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    return FileResponse(
+        path=str(obs_path),
+        media_type="application/json",
+        filename="observations.json",
+    )

@@ -54,6 +54,8 @@ models/*.pt
 weights/
 datasets/
 data/
+backend/data
+
 
 # OS / Editor temporary files
 .DS_Store
